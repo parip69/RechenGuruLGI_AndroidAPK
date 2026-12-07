@@ -309,3 +309,70 @@ test('Free multiplication and mixed division respect independent ranges and the 
  c.numbers[0]={...c.numbers[0],kind:'fixed',value:22};c.numbers[1]={...c.numbers[1],kind:'fixed',value:2};c.operators[0].allowed=['mal'];c.max=c.intermediateMax=43;
  assert.throws(()=>B.generate(c));
 });
+test('Numbers up to 10000, steps, parity, allowOne, result range/step and avoidTrivial work cleanly',()=>{
+ const p=base('plus');p.max=p.intermediateMax=10000;
+ p.numbers[0]={...B.numberSlot('n0',100,9000),step:100,allowZero:false};
+ p.numbers[1]={...B.numberSlot('n1',100,5000),step:100,allowZero:false};
+ p.resultRule='range';p.resultMin=1000;p.resultMax=8000;p.resultStep=100;p.avoidTrivial=true;
+ assert.deepEqual(B.validate(p),[]);
+ for(let i=0;i<40;i++){
+  const t=B.generate(p,{rng});check(t,p);
+  assert(t.numbers[0]%100===0&&t.numbers[1]%100===0);
+  assert(t.rhs>=1000&&t.rhs<=8000&&t.rhs%100===0);
+ }
+ const oddDiv=base('geteilt');oddDiv.table=false;oddDiv.max=oddDiv.intermediateMax=1000;
+ oddDiv.numbers[0]={...B.numberSlot('n0',10,990),step:10,allowZero:false};
+ oddDiv.numbers[1]={...B.numberSlot('n1',2,9),parity:'odd',allowZero:false,allowOne:false};
+ oddDiv.avoidTrivial=true;
+ assert.deepEqual(B.validate(oddDiv),[]);
+ for(let i=0;i<40;i++){
+  const t=B.generate(oddDiv,{rng});check(t,oddDiv);
+  assert(t.numbers[0]%10===0&&t.numbers[1]%2===1&&t.numbers[1]>1);
+  assert(t.numbers[0]!==t.numbers[1]);
+ }
+ const evenMul=base('mal');evenMul.table=false;evenMul.max=evenMul.intermediateMax=10000;
+ evenMul.numbers[0]={...B.numberSlot('n0',10,90),step:10,allowZero:false};
+ evenMul.numbers[1]={...B.numberSlot('n1',2,20),parity:'even',allowZero:false,allowOne:false};
+ evenMul.avoidTrivial=true;
+ for(let i=0;i<40;i++){
+  const t=B.generate(evenMul,{rng});check(t,evenMul);
+  assert(t.numbers[0]%10===0&&t.numbers[1]%2===0&&t.numbers[1]>1);
+ }
+ const sq=B.fromLegacy('squareMal',{maxWert:'10000',mulProfile:'free',rowTrain:'squares'});
+ assert(sq.rows.includes(100));assert.deepEqual(B.validate(sq),[]);
+});
+test('Constructive sampler solves tough Klasse 3-4 constraints reliably and fast',()=>{
+ const erg=base('plus');erg.max=erg.intermediateMax=10000;
+ erg.numbers[0]={...B.numberSlot('n0',100,9900),step:100,allowZero:false};
+ erg.numbers[1]={...B.numberSlot('n1',100,9900),step:100,allowZero:false,query:true};
+ erg.resultQuery=false;erg.resultRule='fixed';erg.resultValue=10000;erg.avoidTrivial=true;
+ for(let i=0;i<30;i++){const t=B.generate(erg,{rng});check(t,erg);assert.equal(t.rhs,10000);assert.equal(t.numbers[0]+t.numbers[1],10000);}
+ const bigDiv=base('geteilt');bigDiv.table=false;bigDiv.max=bigDiv.intermediateMax=10000;
+ bigDiv.numbers[0]={...B.numberSlot('n0',100,9000),step:10,allowZero:false};
+ bigDiv.numbers[1]={...B.numberSlot('n1',2,9),allowZero:false};
+ bigDiv.avoidTrivial=true;
+ for(let i=0;i<30;i++){const t=B.generate(bigDiv,{rng});check(t,bigDiv);assert(t.numbers[0]%t.numbers[1]===0);}
+});
+test('All Klasse 1-4 templates pass validation and generate 30 valid uniquely solvable tasks',()=>{
+ assert(B.TEMPLATES.length>=25);
+ assert(B.TEMPLATES.filter(t=>t.grade==='3').length>=8);
+ assert(B.TEMPLATES.filter(t=>t.grade==='4').length>=8);
+ for(const tpl of B.TEMPLATES){
+  const built=B.buildTemplate(tpl.id);
+  assert.deepEqual(B.validate(built.config),[],tpl.id);
+  for(let i=0;i<30;i++){
+   const t=B.generate(built.config,{rng});
+   check(t,built.config);
+  }
+ }
+});
+test('Invalid step, parity combination, empty domain, and invalid result range fail validation',()=>{
+ const a=base('plus');a.numbers[0]={...B.numberSlot('n0',1,9),step:10,allowZero:false};
+ assert(B.validate(a).some(e=>e.field==='n0'));
+ const b=base('plus');b.numbers[0]={...B.numberSlot('n0',10,90),step:10,parity:'odd',allowZero:false};
+ assert(B.validate(b).some(e=>e.field==='n0'));
+ const c=base('plus');c.numbers[0].step=7;
+ assert(B.validate(c).some(e=>e.field==='n0'));
+ const d=base('plus');d.resultRule='range';d.resultMin=80;d.resultMax=20;
+ assert(B.validate(d).some(e=>e.field==='result'));
+});

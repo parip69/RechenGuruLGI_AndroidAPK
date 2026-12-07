@@ -16,7 +16,7 @@ function evaluate(numbers,ops,max=Infinity){
  return {res:ns[0],steps,intermediates};
 }
 function generate({max=100,count=4,ops=['plus'],pattern='free',rng=Math.random}={}){
- max=Math.trunc(Number(max));count=count==='mixed'?2+Math.min(8,Math.floor(rng()*9)):Math.trunc(Number(count));if(max<1||max>9999||count<2||count>10)throw Error('Invalid settings');ops=normalizeOps(ops);
+ max=Math.trunc(Number(max));count=count==='mixed'?2+Math.min(8,Math.floor(rng()*9)):Math.trunc(Number(count));if(max<1||max>10000||count<2||count>10)throw Error('Invalid settings');ops=normalizeOps(ops);
  const pick=n=>Math.min(n-1,Math.floor(rng()*n)),int=(a,b)=>a+pick(b-a+1);
  const shuffled=ops.slice();for(let i=shuffled.length-1;i>0;i--){const j=int(0,i);[shuffled[i],shuffled[j]]=[shuffled[j],shuffled[i]];}
  let schedule=Array.from({length:count-1},(_,i)=>i<shuffled.length?shuffled[i]:ops[pick(ops.length)]);

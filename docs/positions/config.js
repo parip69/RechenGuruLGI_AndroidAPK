@@ -5,15 +5,32 @@
     root.MatheChains ||
     (typeof require === "function" ? require("../rechenketten.js") : null);
   const symbols = { plus: "+", minus: "−", mal: "×", geteilt: "÷" };
+  const MAX_LIMIT = 10000;
+  const VALID_STEPS = [1, 2, 5, 10, 25, 50, 100, 500, 1000];
+  const VALID_RESULT_STEPS = [1, 5, 10, 50, 100, 1000];
+  const VALID_PARITIES = ["any", "even", "odd"];
   const clone = (value) => JSON.parse(JSON.stringify(value));
+
   function numberSlot(id, min = 0, max = 9) {
     return { id, kind: "range", min, max, allowZero: min === 0, query: false };
   }
+
+  function describeSlot(n) {
+    if (!n) return "";
+    if (n.kind === "fixed") return String(n.value);
+    if (n.kind === "rows") return "Reihen";
+    const parts = [n.min + "–" + n.max];
+    if (n.step && n.step > 1) parts.push(n.step + "er");
+    if (n.parity === "even") parts.push("ger.");
+    else if (n.parity === "odd") parts.push("ung.");
+    return parts.join(" · ");
+  }
+
   function fromLegacy(mode, s = {}, grade = "0") {
     const max = Math.max(
       5,
       Math.min(
-        1000,
+        MAX_LIMIT,
         Number(s.maxWert) ||
           (["mal", "geteilt", "mixMD", "mixALL"].includes(mode) ? 100 : 20),
       ),
@@ -98,7 +115,7 @@
       rows: rows.includes("mixed")
         ? Array.from({ length: 10 }, (_, i) => i + 1)
         : rows.map(Number).filter((n) => n >= 1 && n <= 10),
-      requireAllRows: !rows.includes("mixed") && rows.some(n=>/^\d+$/.test(String(n))),
+      requireAllRows: !rows.includes("mixed") && rows.some((n) => /^\d+$/.test(String(n))),
       profile: s.mulProfile || "free",
       table: ["mal", "geteilt", "mixMD", "squareMal", "squareDiv"].includes(
         mode,
@@ -123,10 +140,10 @@
         { length: config.profile === "table9" ? 9 : 10 },
         (_, i) => i + 1,
       );
-    if (["squareMal", "squareDiv"].includes(mode) && !rows.some(n => /^\d+$/.test(String(n)))) {
+    if (["squareMal", "squareDiv"].includes(mode) && !rows.some((n) => /^\d+$/.test(String(n)))) {
       const rootMax = Math.floor(Math.sqrt(max));
       const limit = config.profile === "table9" ? Math.min(9, rootMax) : config.profile === "table" ? Math.min(10, rootMax) : rootMax;
-      config.rows = Array.from({length:limit}, (_,i)=>i+1).filter(n=>config.profile !== "tens" || n%10===0);
+      config.rows = Array.from({ length: limit }, (_, i) => i + 1).filter((n) => config.profile !== "tens" || n % 10 === 0);
     }
     if (s.taskFormat === "faktor") {
       config.resultQuery = false;
@@ -139,6 +156,29 @@
     }
     return config;
   }
+
+  function domain(n, c) {
+    const lo = n.kind === "fixed" ? n.value : n.min,
+      hi = n.kind === "fixed" ? n.value : n.max;
+    if (!Number.isInteger(lo) || !Number.isInteger(hi) || lo > hi) return [];
+    const step = Number.isInteger(n.step) && n.step > 1 ? n.step : 1;
+    const parity = n.parity || "any";
+    const allowZero = n.allowZero !== false;
+    const allowOne = n.allowOne !== false;
+    const rowSet = n.kind === "rows" ? new Set(c.rows || []) : null;
+    const out = [];
+    const first = step > 1 ? Math.ceil(lo / step) * step : lo;
+    for (let x = first; x <= hi; x += step) {
+      if (!allowZero && x === 0) continue;
+      if (!allowOne && x === 1) continue;
+      if (parity === "even" && x % 2 !== 0) continue;
+      if (parity === "odd" && x % 2 === 0) continue;
+      if (rowSet && !rowSet.has(x)) continue;
+      out.push(x);
+    }
+    return out;
+  }
+
   function validate(c) {
     const errors = [];
     const add = (field, message) => errors.push({ field, message });
@@ -165,13 +205,27 @@
         "Eine Rechnung braucht 2 bis 10 Zahlen mit je einem Zeichen dazwischen.",
       );
     for (const key of ["max", "intermediateMax"])
-      if (!Number.isInteger(c[key]) || c[key] < 1 || c[key] > 1000)
-        add(key, "Bitte eine ganze Grenze von 1 bis 1000 eingeben.");
-    if (c.resultRule && !["auto", "max", "fixed"].includes(c.resultRule))
+      if (!Number.isInteger(c[key]) || c[key] < 1 || c[key] > MAX_LIMIT)
+        add(key, "Bitte eine ganze Grenze von 1 bis " + MAX_LIMIT + " eingeben.");
+    if (c.resultRule && !["auto", "max", "fixed", "range"].includes(c.resultRule))
       add("result", "Bitte eine gültige Ergebnisvorgabe wählen.");
-    if (c.resultRule && c.resultRule !== "auto" &&
+    if ((c.resultRule === "max" || c.resultRule === "fixed") &&
         (!Number.isInteger(c.resultValue) || c.resultValue < 0 || c.resultValue > c.max))
       add("result", "Die Ergebnisvorgabe muss zwischen 0 und der allgemeinen Grenze liegen.");
+    if (c.resultRule === "range") {
+      if (
+        !Number.isInteger(c.resultMin) ||
+        !Number.isInteger(c.resultMax) ||
+        c.resultMin < 0 ||
+        c.resultMax > c.max ||
+        c.resultMin > c.resultMax
+      )
+        add("result", "Der Ergebnisbereich (Von–Bis) muss zwischen 0 und der Grenze liegen und gültig sein.");
+    }
+    if (c.resultStep != null && !VALID_RESULT_STEPS.includes(c.resultStep))
+      add("result", "Ungültige Schrittweite für das Ergebnis.");
+    if (c.avoidTrivial != null && typeof c.avoidTrivial !== "boolean")
+      add("config", "Ungültige Einstellung für einfache Aufgaben.");
     if (typeof c.resultQuery !== "boolean" || typeof c.table !== "boolean")
       add("config", "Ungültige Abfrage- oder Reiheneinstellung.");
     if (!["gap", "wahrfalsch", "compare"].includes(c.format || "gap"))
@@ -193,41 +247,67 @@
         return;
       }
       ids.add(n.id);
-      if (!["fixed", "range", "rows"].includes(n.kind))
+      let slotError = false;
+      if (!["fixed", "range", "rows"].includes(n.kind)) {
         add(
           n.id,
           "Bitte feste Zahl, Zahlenbereich oder ausgewählte Reihen wählen.",
         );
+        slotError = true;
+      }
       const lo = n.kind === "fixed" ? n.value : n.min,
         hi = n.kind === "fixed" ? n.value : n.max;
       if (
         !Number.isInteger(lo) ||
         !Number.isInteger(hi) ||
         lo < 0 ||
-        hi > 1000 ||
+        hi > MAX_LIMIT ||
         lo > hi
-      )
+      ) {
         add(
           n.id,
-          "Minimum und Maximum müssen ganze Zahlen von 0 bis 1000 sein; Minimum darf nicht größer sein.",
+          "Minimum und Maximum müssen ganze Zahlen von 0 bis " + MAX_LIMIT + " sein; Minimum darf nicht größer sein.",
         );
-      if (typeof n.query !== "boolean" || typeof n.allowZero !== "boolean")
+        slotError = true;
+      }
+      if (typeof n.query !== "boolean" || typeof n.allowZero !== "boolean") {
         add(n.id, "Ungültige Einstellung für Null oder Lücken.");
-      if (n.allowZero === false && hi === 0)
+        slotError = true;
+      }
+      if (n.allowOne != null && typeof n.allowOne !== "boolean") {
+        add(n.id, "Ungültige Einstellung für die Zahl 1.");
+        slotError = true;
+      }
+      if (n.step != null && !VALID_STEPS.includes(n.step)) {
+        add(n.id, "Bitte eine gültige Schrittweite wählen.");
+        slotError = true;
+      }
+      if (n.parity != null && !VALID_PARITIES.includes(n.parity)) {
+        add(n.id, "Bitte eine gültige Zahlenart (Alle, Gerade, Ungerade) wählen.");
+        slotError = true;
+      }
+      if (n.allowZero === false && hi === 0) {
         add(
           n.id,
           "Ohne Null bleibt hier keine Zahl. Bitte mindestens 1 erlauben.",
         );
+        slotError = true;
+      }
       if (
         i > 0 &&
         c.operators[i - 1]?.allowed?.includes("geteilt") &&
         lo === 0 &&
         n.allowZero !== false
-      )
+      ) {
         add(
           n.id,
           "Ein Teiler darf nicht Null sein. Bitte „Null erlauben“ ausschalten oder Minimum 1 wählen.",
         );
+        slotError = true;
+      }
+      if (!slotError && n.kind !== "rows" && !domain(n, c).length) {
+        add(n.id, "In diesem Kästchen passt keine Zahl zu Bereich, Schrittweite und Filter.");
+      }
     });
     c.operators.forEach((o) => {
       if (!o || typeof o.id !== "string" || ids.has(o.id)) {
@@ -315,15 +395,7 @@
       add("time", "Bitte ein Zeitlimit von 0 bis 999 Sekunden eingeben.");
     return errors;
   }
-  function domain(n, c) {
-    const lo = n.kind === "fixed" ? n.value : n.min,
-      hi = n.kind === "fixed" ? n.value : n.max;
-    return Array.from({ length: hi - lo + 1 }, (_, i) => lo + i).filter(
-      (x) =>
-        (n.allowZero !== false || x !== 0) &&
-        (n.kind !== "rows" || c.rows.includes(x)),
-    );
-  }
+
   function transitions(numbers, ops) {
     const ns = numbers.slice(),
       os = ops.slice(),
@@ -362,11 +434,48 @@
     }
     return crossings;
   }
+
+  function isTrivial(numbers, ops) {
+    const ns = numbers.slice(),
+      os = ops.slice();
+    const isTwo = numbers.length === 2;
+    while (os.length) {
+      let i = os.findIndex((o) => o === "mal" || o === "geteilt");
+      if (i < 0) i = 0;
+      const a = ns[i],
+        b = ns[i + 1],
+        op = os[i];
+      if (op === "plus" && (a === 0 || b === 0)) return true;
+      if (op === "minus" && (a === 0 || b === 0 || (isTwo && a === b))) return true;
+      if (op === "mal" && (a <= 1 || b <= 1)) return true;
+      if (op === "geteilt" && (a === 0 || b <= 1 || a === b)) return true;
+      ns.splice(
+        i,
+        2,
+        op === "plus"
+          ? a + b
+          : op === "minus"
+            ? a - b
+            : op === "mal"
+              ? a * b
+              : a / b,
+      );
+      os.splice(i, 1);
+    }
+    return false;
+  }
+
   function solve(c, numbers, ops) {
     const solved = C.evaluate(numbers, ops, c.intermediateMax);
     if (solved.res > c.max) throw Error("Ergebnisgrenze");
     if (c.resultRule === "max" && solved.res > c.resultValue) throw Error("Ergebnisgrenze");
     if (c.resultRule === "fixed" && solved.res !== c.resultValue) throw Error("Festes Ergebnis passt nicht");
+    if (c.resultRule === "range" && (solved.res < c.resultMin || solved.res > c.resultMax))
+      throw Error("Ergebnisbereich passt nicht");
+    if (c.resultStep > 1 && solved.res % c.resultStep !== 0)
+      throw Error("Ergebnis-Schrittweite passt nicht");
+    if (c.avoidTrivial && isTrivial(numbers, ops))
+      throw Error("Einfache Aufgabe übersprungen");
     const cross = transitions(numbers, ops);
     if (c.carry === "with" && (!cross.length || !cross.every(Boolean)))
       throw Error("Zehnerübergang fehlt");
@@ -374,25 +483,106 @@
       throw Error("Zehnerübergang");
     return solved;
   }
-  function candidatesForGap(c, numbers, ops, gap, domains) {
-    if (gap === "result") return [solve(c, numbers, ops).res];
+
+  function candidatesForGap(c, numbers, ops, gap, domains, domainSets) {
+    const rhs = solve(c, numbers, ops).res;
+    if (gap === "result") return [rhs];
     if (gap.startsWith("o:")) {
       const i = Number(gap.slice(2));
       return Object.keys(symbols).filter((op) => {
         try {
           const test = ops.slice();
           test[i] = op;
-          return solve(c, numbers, test).res === solve(c, numbers, ops).res;
+          return solve(c, numbers, test).res === rhs;
         } catch (_) {
           return false;
         }
       });
     }
-    const i = Number(gap.slice(2)),
-      rhs = solve(c, numbers, ops).res,
-      result = [];
-    // Check every mathematically admissible value, including values not originally sampled.
-    for (const x of domains[i]) {
+    const i = Number(gap.slice(2));
+    const dom = domains[i];
+    const domSet = domainSets ? domainSets[i] : new Set(dom);
+    if (numbers.length === 2) {
+      const other = numbers[1 - i];
+      const op = ops[0];
+      let candidates;
+      if (op === "plus") {
+        candidates = [rhs - other];
+      } else if (op === "minus") {
+        candidates = [i === 0 ? rhs + other : other - rhs];
+      } else if (op === "mal") {
+        if (other === 0) {
+          if (rhs !== 0) return [];
+          const hits = [];
+          for (const x of dom) {
+            const ns = numbers.slice();
+            ns[i] = x;
+            try {
+              if (solve(c, ns, ops).res === rhs) hits.push(x);
+            } catch (_) {}
+            if (hits.length > 1) break;
+          }
+          return hits;
+        }
+        candidates = rhs % other === 0 ? [rhs / other] : [];
+      } else {
+        // geteilt
+        if (i === 0) {
+          candidates = other !== 0 ? [rhs * other] : [];
+        } else if (other === 0) {
+          if (rhs !== 0) return [];
+          const hits = [];
+          for (const x of dom) {
+            if (x === 0) continue;
+            const ns = numbers.slice();
+            ns[i] = x;
+            try {
+              if (solve(c, ns, ops).res === rhs) hits.push(x);
+            } catch (_) {}
+            if (hits.length > 1) break;
+          }
+          return hits;
+        } else {
+          candidates = rhs !== 0 && other % rhs === 0 ? [other / rhs] : [];
+        }
+      }
+      const result = [];
+      for (const x of candidates) {
+        if (!Number.isInteger(x) || !domSet.has(x)) continue;
+        const ns = numbers.slice();
+        ns[i] = x;
+        try {
+          if (solve(c, ns, ops).res === rhs) result.push(x);
+        } catch (_) {}
+      }
+      return result;
+    }
+
+    const result = [];
+    if (dom.length <= 250) {
+      for (const x of dom) {
+        const ns = numbers.slice();
+        ns[i] = x;
+        try {
+          if (solve(c, ns, ops).res === rhs) result.push(x);
+        } catch (_) {}
+        if (result.length > 1) break;
+      }
+      return result;
+    }
+    // Large chain domain: verify original value first, then sample spread probes to catch constant/multi-solution cases.
+    result.push(numbers[i]);
+    const len = dom.length;
+    const idx = dom.indexOf(numbers[i]);
+    const probeIndices = new Set([0, len - 1, Math.floor(len / 2)]);
+    for (const d of [-2, -1, 1, 2]) {
+      if (idx + d >= 0 && idx + d < len) probeIndices.add(idx + d);
+    }
+    const stride = Math.max(1, Math.floor(len / 220));
+    for (let k = 0; k < len; k += stride) probeIndices.add(k);
+    for (const p of probeIndices) {
+      const x = dom[p];
+      if (x === numbers[i]) continue;
       const ns = numbers.slice();
       ns[i] = x;
       try {
@@ -402,6 +592,185 @@
     }
     return result;
   }
+
+  function lowerBound(arr, target) {
+    let lo = 0, hi = arr.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (arr[mid] < target) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  function upperBound(arr, target) {
+    let lo = 0, hi = arr.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (arr[mid] <= target) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  function pickWeighted(arr, loIdx, hiIdx, difficulty, rng) {
+    const count = hiIdx - loIdx;
+    if (count <= 0) return undefined;
+    const r = rng();
+    const weighted = difficulty === "easy" ? r * r : difficulty === "hard" ? Math.sqrt(r) : r;
+    const offset = Math.min(count - 1, Math.floor(weighted * count));
+    return arr[loIdx + offset];
+  }
+
+  function sampleTwoOperand(c, domains, domainSets, operatorChoices, difficulty, rng) {
+    const allowedOps = operatorChoices[0];
+    const op = allowedOps[Math.min(allowedOps.length - 1, Math.floor(rng() * allowedOps.length))];
+    const d0 = domains[0], d1 = domains[1];
+    const s0 = domainSets[0], s1 = domainSets[1];
+    const resLo = c.resultRule === "fixed" ? c.resultValue : c.resultRule === "range" ? c.resultMin : 0;
+    const resHi = c.resultRule === "fixed"
+      ? c.resultValue
+      : c.resultRule === "range"
+        ? c.resultMax
+        : c.resultRule === "max"
+          ? c.resultValue
+          : Math.min(c.max, c.intermediateMax);
+    if (resLo > resHi) return null;
+
+    if (c.resultRule === "fixed") {
+      const R = c.resultValue;
+      if (c.resultStep > 1 && R % c.resultStep !== 0) return null;
+      if (op === "plus") {
+        const minA = Math.max(d0[0], R - d1[d1.length - 1], c.avoidTrivial ? 1 : 0);
+        const maxA = Math.min(d0[d0.length - 1], R - (c.avoidTrivial ? 1 : 0));
+        const loIdx = lowerBound(d0, minA), hiIdx = upperBound(d0, maxA);
+        for (let t = 0; t < 24 && loIdx < hiIdx; t++) {
+          const a = pickWeighted(d0, loIdx, hiIdx, difficulty, rng);
+          const b = R - a;
+          if (s1.has(b) && (!c.avoidTrivial || b !== 0)) return { numbers: [a, b], ops: [op] };
+        }
+        return null;
+      }
+      if (op === "minus") {
+        const minA = Math.max(d0[0], R + d1[0], R + (c.avoidTrivial ? 1 : 0));
+        const maxA = Math.min(d0[d0.length - 1], R + d1[d1.length - 1]);
+        const loIdx = lowerBound(d0, minA), hiIdx = upperBound(d0, maxA);
+        for (let t = 0; t < 24 && loIdx < hiIdx; t++) {
+          const a = pickWeighted(d0, loIdx, hiIdx, difficulty, rng);
+          const b = a - R;
+          if (s1.has(b) && (!c.avoidTrivial || (b !== 0 && a !== b))) return { numbers: [a, b], ops: [op] };
+        }
+        return null;
+      }
+      if (op === "mal") {
+        if (R === 0) {
+          if (c.avoidTrivial) return null;
+          if (s0.has(0) && d1.length) return { numbers: [0, pickWeighted(d1, 0, d1.length, difficulty, rng)], ops: [op] };
+          if (s1.has(0) && d0.length) return { numbers: [pickWeighted(d0, 0, d0.length, difficulty, rng), 0], ops: [op] };
+          return null;
+        }
+        const pairs = [];
+        for (const a of d0) {
+          if (a === 0 || (c.avoidTrivial && a <= 1)) continue;
+          if (R % a !== 0) continue;
+          const b = R / a;
+          if (s1.has(b) && (!c.avoidTrivial || b > 1)) pairs.push([a, b]);
+        }
+        if (!pairs.length) return null;
+        const pair = pickWeighted(pairs, 0, pairs.length, difficulty, rng);
+        return { numbers: pair, ops: [op] };
+      }
+      // geteilt with fixed R
+      const bStart = lowerBound(d1, c.avoidTrivial ? 2 : 1);
+      for (let t = 0; t < 24 && bStart < d1.length; t++) {
+        const b = pickWeighted(d1, bStart, d1.length, difficulty, rng);
+        const a = R * b;
+        if (s0.has(a) && (!c.avoidTrivial || (a !== 0 && a !== b))) return { numbers: [a, b], ops: [op] };
+      }
+      return null;
+    }
+
+    if (op === "plus") {
+      const aStart = c.avoidTrivial ? lowerBound(d0, 1) : 0;
+      const aEnd = upperBound(d0, resHi - (c.avoidTrivial ? 1 : d1[0]));
+      if (aStart >= aEnd) return null;
+      const a = pickWeighted(d0, aStart, aEnd, difficulty, rng);
+      const bMin = Math.max(c.avoidTrivial ? 1 : 0, resLo - a);
+      const bMax = resHi - a;
+      const bStart = lowerBound(d1, bMin), bEnd = upperBound(d1, bMax);
+      if (bStart >= bEnd) return null;
+      const b = pickWeighted(d1, bStart, bEnd, difficulty, rng);
+      return { numbers: [a, b], ops: [op] };
+    }
+
+    if (op === "minus") {
+      const minB0 = Math.max(d1[0], c.avoidTrivial ? 1 : 0);
+      const aStart = lowerBound(d0, Math.max(resLo + minB0, c.avoidTrivial ? 1 : 0));
+      if (aStart >= d0.length) return null;
+      const a = pickWeighted(d0, aStart, d0.length, difficulty, rng);
+      const bMin = Math.max(minB0, a - resHi);
+      const bMax = Math.min(d1[d1.length - 1], a - resLo, c.avoidTrivial ? a - 1 : a);
+      const bStart = lowerBound(d1, bMin), bEnd = upperBound(d1, bMax);
+      if (bStart >= bEnd) return null;
+      const b = pickWeighted(d1, bStart, bEnd, difficulty, rng);
+      return { numbers: [a, b], ops: [op] };
+    }
+
+    if (op === "mal") {
+      const aStart = c.avoidTrivial ? lowerBound(d0, 2) : 0;
+      if (aStart >= d0.length) return null;
+      const a = pickWeighted(d0, aStart, d0.length, difficulty, rng);
+      if (a === 0) {
+        if (resLo > 0 || c.avoidTrivial) return null;
+        const b = pickWeighted(d1, 0, d1.length, difficulty, rng);
+        return { numbers: [0, b], ops: [op] };
+      }
+      const bMin = Math.max(c.avoidTrivial ? 2 : 0, Math.ceil(resLo / a));
+      const bMax = Math.floor(resHi / a);
+      const bStart = lowerBound(d1, bMin), bEnd = upperBound(d1, bMax);
+      if (bStart >= bEnd) return null;
+      const b = pickWeighted(d1, bStart, bEnd, difficulty, rng);
+      return { numbers: [a, b], ops: [op] };
+    }
+
+    // geteilt
+    const bStart = lowerBound(d1, c.avoidTrivial ? 2 : 1);
+    if (bStart >= d1.length) return null;
+    for (let t = 0; t < 20; t++) {
+      const b = pickWeighted(d1, bStart, d1.length, difficulty, rng);
+      const qMin = Math.max(resLo, Math.ceil(d0[0] / b), c.avoidTrivial ? 2 : 0);
+      const qMax = Math.min(resHi, Math.floor(d0[d0.length - 1] / b));
+      if (qMin > qMax) continue;
+      if (d0.length <= 400) {
+        const validAs = [];
+        for (const a of d0) {
+          if (a % b !== 0) continue;
+          const q = a / b;
+          if (q < qMin || q > qMax) continue;
+          if (c.resultStep > 1 && q % c.resultStep !== 0) continue;
+          validAs.push(a);
+        }
+        if (validAs.length) {
+          const a = pickWeighted(validAs, 0, validAs.length, difficulty, rng);
+          return { numbers: [a, b], ops: [op] };
+        }
+      } else {
+        const r = rng();
+        const weighted = difficulty === "easy" ? r * r : difficulty === "hard" ? Math.sqrt(r) : r;
+        let q = qMin + Math.min(qMax - qMin, Math.floor(weighted * (qMax - qMin + 1)));
+        if (c.resultStep > 1) {
+          q = Math.floor(q / c.resultStep) * c.resultStep;
+          if (q < qMin) q += c.resultStep;
+        }
+        if (q >= qMin && q <= qMax) {
+          const a = q * b;
+          if (s0.has(a)) return { numbers: [a, b], ops: [op] };
+        }
+      }
+    }
+    return null;
+  }
+
   function generate(c, { rng = Math.random, effectiveDifficulty } = {}) {
     const errors = validate(c);
     if (errors.length) throw Error(errors[0].message);
@@ -478,8 +847,9 @@
     const domains = c.numbers.map((n) => domain(n, c));
     if (domains.some((a) => !a.length))
       throw Error(
-        "Ein Zahlenkästchen enthält keine erlaubten Werte. Bitte den Bereich oder die Reihen ändern.",
+        "Ein Zahlenkästchen enthält keine erlaubten Werte. Bitte den Bereich, die Schrittweite oder die Reihen ändern.",
       );
+    const domainSets = domains.map((d) => new Set(d));
     const rawDifficulty = effectiveDifficulty || c.difficulty;
     const difficulty = ["noCarry", "noBorrow"].includes(rawDifficulty)
       ? "easy"
@@ -533,7 +903,7 @@
       tablePool = [];
     if (c.table) {
       const limit =
-        c.profile === "table9" ? 9 : c.profile === "table" ? 10 : 1000;
+        c.profile === "table9" ? 9 : c.profile === "table" ? 10 : MAX_LIMIT;
       for (const row of c.rows)
         for (
           let f = 1;
@@ -545,13 +915,13 @@
           if (c.square === "only" && !square) continue;
           for (const op of c.operators[0].allowed) {
             const ns = op === "mal" ? [row, f] : [row * f, row];
-            if (domains.every((d, i) => d.includes(ns[i])))
+            if (domainSets.every((s, i) => s.has(ns[i])))
               tablePool.push({ numbers: ns, ops: [op], row, square });
             if (
               op === "mal" &&
               row !== f &&
-              domains[0].includes(f) &&
-              domains[1].includes(row)
+              domainSets[0].has(f) &&
+              domainSets[1].has(row)
             )
               tablePool.push({ numbers: [f, row], ops: [op], row, square });
           }
@@ -566,6 +936,7 @@
         );
     }
     let lastReason = "";
+    const isTwoOpConstructive = !c.table && c.numbers.length === 2;
     for (let attempt = 0; attempt < 1400; attempt++) {
       let numbers, ops, solved, relation;
       try {
@@ -594,6 +965,14 @@
           } else relation = pick(pool);
           numbers = relation.numbers;
           ops = relation.ops;
+        } else if (isTwoOpConstructive) {
+          const picked = sampleTwoOperand(c, domains, domainSets, operatorChoices, difficulty, rng);
+          if (!picked) {
+            lastReason = "Keine passende Zahlenkombination im Bereich.";
+            continue;
+          }
+          numbers = picked.numbers;
+          ops = picked.ops;
         } else {
           const candidate = C.generate({
             max: c.intermediateMax,
@@ -607,13 +986,11 @@
               : pick(allowed),
           );
           numbers = c.numbers.map((n, i) =>
-            domains[i].includes(candidate.numbers[i])
+            domainSets[i].has(candidate.numbers[i])
               ? candidate.numbers[i]
               : pick(domains[i]),
           );
-          // Explore broad domains as well; the old chain sampler intentionally favors small numbers.
-          if (attempt % 2 || difficulty === "easy" || difficulty === "hard")
-            numbers = domains.map(pick);
+          if (attempt % 2) numbers = domains.map(pick);
         }
         solved = solve(c, numbers, ops);
         if (
@@ -624,7 +1001,7 @@
           numbers[1 - Number(gap.slice(2))] !== relation.row
         )
           continue;
-        const answers = candidatesForGap(c, numbers, ops, gap, domains);
+        const answers = candidatesForGap(c, numbers, ops, gap, domains, domainSets);
         if (answers.length !== 1) {
           lastReason = "Die markierte Lücke ist nicht eindeutig lösbar.";
           continue;
@@ -670,7 +1047,7 @@
               "□",
               isOperator ? symbols[answer] : String(answer),
             ),
-            ...solved.steps.slice(1,-1).map(step => step + " = " + solved.res),
+            ...solved.steps.slice(1, -1).map((step) => step + " = " + solved.res),
           ],
           key: "builder|" + expression,
         };
@@ -683,6 +1060,7 @@
         "Mit diesen Vorgaben wurde keine gültige Aufgabe gefunden. Bitte Zahlenbereiche erweitern, Lückenwahl ändern oder eine höhere Grenze wählen. Deine Vorgaben wurden nicht verändert.",
     );
   }
+
   function label(c) {
     const ops = [...new Set(c.operators.flatMap((o) => o.allowed))];
     return ops.length === 1
@@ -698,9 +1076,585 @@
           ? "Mal & Geteilt"
           : "Gemischt";
   }
+
+  function makeRangeSlot(id, min, max, opts = {}) {
+    return {
+      id,
+      kind: "range",
+      min,
+      max,
+      allowZero: opts.allowZero !== undefined ? opts.allowZero : min === 0,
+      ...(opts.allowOne !== undefined ? { allowOne: opts.allowOne } : {}),
+      ...(opts.step && opts.step > 1 ? { step: opts.step } : {}),
+      ...(opts.parity && opts.parity !== "any" ? { parity: opts.parity } : {}),
+      query: !!opts.query,
+    };
+  }
+
+  const TEMPLATES = [
+    // --- Klasse 3 (10 Vorlagen) ---
+    {
+      id: "k3-hze-plusminus",
+      grade: "3",
+      family: "sum",
+      mode: "mix",
+      title: "HZE Plus & Minus",
+      subtitle: "100–900 (10er) ± 10–500 (10er) bis 1000",
+      max: 1000,
+      avoidTrivial: true,
+      numbers: [
+        { min: 100, max: 900, step: 10, allowZero: false },
+        { min: 10, max: 500, step: 10, allowZero: false },
+      ],
+      operators: [["plus", "minus"]],
+    },
+    {
+      id: "k3-uebertrag-1000",
+      grade: "3",
+      family: "sum",
+      mode: "mix",
+      title: "Mit Übergang bis 1000",
+      subtitle: "100–899 ± 10–499, immer mit Übergang",
+      max: 1000,
+      carry: "with",
+      avoidTrivial: true,
+      numbers: [
+        { min: 100, max: 899, allowZero: false },
+        { min: 10, max: 499, allowZero: false },
+      ],
+      operators: [["plus", "minus"]],
+    },
+    {
+      id: "k3-ergaenzen-1000",
+      grade: "3",
+      family: "sum",
+      mode: "plus",
+      title: "Ergänzen bis 1000",
+      subtitle: "10–990 (10er) + □ = 1000",
+      max: 1000,
+      avoidTrivial: true,
+      resultQuery: false,
+      resultRule: "fixed",
+      resultValue: 1000,
+      numbers: [
+        { min: 10, max: 990, step: 10, allowZero: false },
+        { min: 10, max: 990, step: 10, allowZero: false, query: true },
+      ],
+      operators: [["plus"]],
+    },
+    {
+      id: "k3-drei-zahlen-1000",
+      grade: "3",
+      family: "sum",
+      mode: "mix",
+      title: "3 Zahlen bis 1000",
+      subtitle: "Drei Zehnerzahlen mit +/− bis 1000",
+      max: 1000,
+      operandCount: "3",
+      avoidTrivial: true,
+      numbers: [
+        { min: 100, max: 800, step: 10, allowZero: false },
+        { min: 10, max: 300, step: 10, allowZero: false },
+        { min: 10, max: 300, step: 10, allowZero: false },
+      ],
+      operators: [["plus", "minus"], ["plus", "minus"]],
+    },
+    {
+      id: "k3-zehner-mal",
+      grade: "3",
+      family: "product",
+      mode: "mal",
+      title: "Zehner-Einmaleins ×",
+      subtitle: "10–90 (10er) × 2–9 bis 1000",
+      max: 1000,
+      table: false,
+      avoidTrivial: true,
+      numbers: [
+        { min: 10, max: 90, step: 10, allowZero: false },
+        { min: 2, max: 9, allowZero: false },
+      ],
+      operators: [["mal"]],
+    },
+    {
+      id: "k3-zehner-div",
+      grade: "3",
+      family: "product",
+      mode: "geteilt",
+      title: "Zehner-Division ÷",
+      subtitle: "20–900 (10er) ÷ 2–9 ohne Rest",
+      max: 1000,
+      table: false,
+      avoidTrivial: true,
+      numbers: [
+        { min: 20, max: 900, step: 10, allowZero: false },
+        { min: 2, max: 9, allowZero: false },
+      ],
+      operators: [["geteilt"]],
+    },
+    {
+      id: "k3-halbschriftlich-mal",
+      grade: "3",
+      family: "product",
+      mode: "mal",
+      title: "Halbschriftlich Mal",
+      subtitle: "11–99 × 2–9 bis 1000",
+      max: 1000,
+      table: false,
+      avoidTrivial: true,
+      numbers: [
+        { min: 11, max: 99, allowZero: false },
+        { min: 2, max: 9, allowZero: false },
+      ],
+      operators: [["mal"]],
+    },
+    {
+      id: "k3-einmaleins-luecke",
+      grade: "3",
+      family: "product",
+      mode: "mixMD",
+      title: "1×1 Lücken-Mix",
+      subtitle: "Reihen 2–9, Zahl oder Ergebnis fehlt",
+      max: 100,
+      table: true,
+      rows: [2, 3, 4, 5, 6, 7, 8, 9],
+      rowTrain: "[2,3,4,5,6,7,8,9]",
+      mulProfile: "table",
+      resultQuery: true,
+      avoidTrivial: true,
+      numbers: [
+        { min: 1, max: 10, allowZero: false, query: true },
+        { min: 1, max: 10, allowZero: false, query: true },
+      ],
+      operators: [["mal", "geteilt"]],
+    },
+    {
+      id: "k3-punkt-vor-strich",
+      grade: "3",
+      family: "chain",
+      mode: "chain",
+      title: "Punkt vor Strich",
+      subtitle: "4 Zahlen: ×/÷ zuerst, dann +/−",
+      max: 100,
+      chainLength: "4",
+      chainOps: "plus,minus,mal,geteilt",
+      pattern: "terms",
+      avoidTrivial: true,
+      numbers: [
+        { min: 2, max: 20, allowZero: false },
+        { min: 2, max: 15, allowZero: false },
+        { min: 2, max: 20, allowZero: false },
+        { min: 2, max: 15, allowZero: false },
+      ],
+      operators: [
+        ["mal", "geteilt"],
+        ["plus", "minus"],
+        ["mal", "geteilt"],
+      ],
+    },
+    {
+      id: "k3-quadrat-12",
+      grade: "3",
+      family: "square",
+      mode: "squareMal",
+      title: "Quadratzahlen bis 12×12",
+      subtitle: "Quadratzahlen 1×1 bis 12×12",
+      max: 144,
+      table: true,
+      square: "only",
+      rows: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+      rowTrain: "squares",
+      mulProfile: "free",
+      numbers: [
+        { min: 1, max: 144, allowZero: false },
+        { min: 1, max: 144, allowZero: false },
+      ],
+      operators: [["mal"]],
+    },
+
+    // --- Klasse 4 (10 Vorlagen) ---
+    {
+      id: "k4-zehntausend-hunderter",
+      grade: "4",
+      family: "sum",
+      mode: "mix",
+      title: "Hunderter bis 10.000",
+      subtitle: "100–9000 (100er) ± 100–5000 (100er)",
+      max: 10000,
+      avoidTrivial: true,
+      numbers: [
+        { min: 100, max: 9000, step: 100, allowZero: false },
+        { min: 100, max: 5000, step: 100, allowZero: false },
+      ],
+      operators: [["plus", "minus"]],
+    },
+    {
+      id: "k4-tausend-uebertrag",
+      grade: "4",
+      family: "sum",
+      mode: "mix",
+      title: "Bis 10.000 mit Übergang",
+      subtitle: "100–8999 ± 100–4999 mit Übergang",
+      max: 10000,
+      carry: "with",
+      avoidTrivial: true,
+      numbers: [
+        { min: 100, max: 8999, allowZero: false },
+        { min: 100, max: 4999, allowZero: false },
+      ],
+      operators: [["plus", "minus"]],
+    },
+    {
+      id: "k4-ergaenzen-10000",
+      grade: "4",
+      family: "sum",
+      mode: "plus",
+      title: "Ergänzen bis 10.000",
+      subtitle: "100–9900 (100er) + □ = 10.000",
+      max: 10000,
+      avoidTrivial: true,
+      resultQuery: false,
+      resultRule: "fixed",
+      resultValue: 10000,
+      numbers: [
+        { min: 100, max: 9900, step: 100, allowZero: false },
+        { min: 100, max: 9900, step: 100, allowZero: false, query: true },
+      ],
+      operators: [["plus"]],
+    },
+    {
+      id: "k4-grosses-1x1",
+      grade: "4",
+      family: "product",
+      mode: "mal",
+      title: "Großes 1×1 (11–20)",
+      subtitle: "11–20 × 2–9 bis 200",
+      max: 200,
+      table: false,
+      avoidTrivial: true,
+      numbers: [
+        { min: 11, max: 20, allowZero: false },
+        { min: 2, max: 9, allowZero: false },
+      ],
+      operators: [["mal"]],
+    },
+    {
+      id: "k4-zehner-mal-zehner",
+      grade: "4",
+      family: "product",
+      mode: "mal",
+      title: "Zehner × Zehner",
+      subtitle: "10–90 (10er) × 10–90 (10er) bis 10.000",
+      max: 10000,
+      table: false,
+      avoidTrivial: true,
+      numbers: [
+        { min: 10, max: 90, step: 10, allowZero: false },
+        { min: 10, max: 90, step: 10, allowZero: false },
+      ],
+      operators: [["mal"]],
+    },
+    {
+      id: "k4-dreistellig-mal",
+      grade: "4",
+      family: "product",
+      mode: "mal",
+      title: "Dreistellig × Einer",
+      subtitle: "100–999 × 2–9 bis 10.000",
+      max: 10000,
+      table: false,
+      avoidTrivial: true,
+      numbers: [
+        { min: 100, max: 999, allowZero: false },
+        { min: 2, max: 9, allowZero: false },
+      ],
+      operators: [["mal"]],
+    },
+    {
+      id: "k4-grosse-division",
+      grade: "4",
+      family: "product",
+      mode: "geteilt",
+      title: "Große Division bis 10.000",
+      subtitle: "100–9000 (10er) ÷ 2–9 ohne Rest",
+      max: 10000,
+      table: false,
+      avoidTrivial: true,
+      numbers: [
+        { min: 100, max: 9000, step: 10, allowZero: false },
+        { min: 2, max: 9, allowZero: false },
+      ],
+      operators: [["geteilt"]],
+    },
+    {
+      id: "k4-kette-profi",
+      grade: "4",
+      family: "chain",
+      mode: "chain",
+      title: "Rechenkette Profi (5)",
+      subtitle: "5 Zahlen mit + − × ÷ bis 1000",
+      max: 1000,
+      chainLength: "5",
+      chainOps: "plus,minus,mal,geteilt",
+      pattern: "mixed",
+      avoidTrivial: true,
+      numbers: [
+        { min: 2, max: 100, allowZero: false },
+        { min: 2, max: 25, allowZero: false },
+        { min: 2, max: 25, allowZero: false },
+        { min: 2, max: 25, allowZero: false },
+        { min: 2, max: 25, allowZero: false },
+      ],
+      operators: [
+        ["plus", "minus", "mal", "geteilt"],
+        ["plus", "minus", "mal", "geteilt"],
+        ["plus", "minus", "mal", "geteilt"],
+        ["plus", "minus", "mal", "geteilt"],
+      ],
+    },
+    {
+      id: "k4-kette-luecke",
+      grade: "4",
+      family: "chain",
+      mode: "chain",
+      title: "Ketten-Lücken-Mix",
+      subtitle: "3 Zahlen bis 500, Lücken gemischt",
+      max: 500,
+      chainLength: "3",
+      chainOps: "plus,minus,mal,geteilt",
+      pattern: "free",
+      resultQuery: true,
+      avoidTrivial: true,
+      numbers: [
+        { min: 2, max: 50, allowZero: false, query: true },
+        { min: 2, max: 50, allowZero: false, query: true },
+        { min: 2, max: 50, allowZero: false, query: true },
+      ],
+      operators: [
+        ["plus", "minus", "mal", "geteilt"],
+        ["plus", "minus", "mal", "geteilt"],
+      ],
+    },
+    {
+      id: "k4-quadrat-20",
+      grade: "4",
+      family: "square",
+      mode: "squareMal",
+      title: "Quadratzahlen bis 20×20",
+      subtitle: "Quadratzahlen von 1×1 bis 20×20",
+      max: 400,
+      table: true,
+      square: "only",
+      rows: Array.from({ length: 20 }, (_, i) => i + 1),
+      rowTrain: "squares",
+      mulProfile: "free",
+      numbers: [
+        { min: 1, max: 400, allowZero: false },
+        { min: 1, max: 400, allowZero: false },
+      ],
+      operators: [["mal"]],
+    },
+
+    // --- Klasse 1 (3 Vorlagen) ---
+    {
+      id: "k1-verliebte-10",
+      grade: "1",
+      family: "sum",
+      mode: "plus",
+      title: "Verliebte Zahlen (10)",
+      subtitle: "0–10 + □ = 10",
+      max: 10,
+      resultQuery: false,
+      resultRule: "fixed",
+      resultValue: 10,
+      numbers: [
+        { min: 0, max: 10, allowZero: true },
+        { min: 0, max: 10, allowZero: true, query: true },
+      ],
+      operators: [["plus"]],
+    },
+    {
+      id: "k1-bis20-ohne",
+      grade: "1",
+      family: "sum",
+      mode: "mix",
+      title: "Bis 20 ohne Übergang",
+      subtitle: "0–20 ± 1–9 ohne Zehnerübergang",
+      max: 20,
+      carry: "without",
+      numbers: [
+        { min: 0, max: 20, allowZero: true },
+        { min: 1, max: 9, allowZero: false },
+      ],
+      operators: [["plus", "minus"]],
+    },
+    {
+      id: "k1-bis20-mit",
+      grade: "1",
+      family: "sum",
+      mode: "mix",
+      title: "Bis 20 mit Übergang",
+      subtitle: "1–19 ± 2–9 mit Zehnerübergang",
+      max: 20,
+      carry: "with",
+      numbers: [
+        { min: 1, max: 19, allowZero: false },
+        { min: 2, max: 9, allowZero: false },
+      ],
+      operators: [["plus", "minus"]],
+    },
+
+    // --- Klasse 2 (4 Vorlagen) ---
+    {
+      id: "k2-zehner-einer",
+      grade: "2",
+      family: "sum",
+      mode: "mix",
+      title: "Zehner & Einer bis 100",
+      subtitle: "10–99 ± 1–9 bis 100",
+      max: 100,
+      avoidTrivial: true,
+      numbers: [
+        { min: 10, max: 99, allowZero: false },
+        { min: 1, max: 9, allowZero: false },
+      ],
+      operators: [["plus", "minus"]],
+    },
+    {
+      id: "k2-ergaenzen-100",
+      grade: "2",
+      family: "sum",
+      mode: "plus",
+      title: "Ergänzen bis 100",
+      subtitle: "1–99 + □ = 100",
+      max: 100,
+      resultQuery: false,
+      resultRule: "fixed",
+      resultValue: 100,
+      numbers: [
+        { min: 1, max: 99, allowZero: false },
+        { min: 1, max: 99, allowZero: false, query: true },
+      ],
+      operators: [["plus"]],
+    },
+    {
+      id: "k2-kernaufgaben",
+      grade: "2",
+      family: "product",
+      mode: "mal",
+      title: "Kernaufgaben (2er, 5er, 10er)",
+      subtitle: "Malreihen 2, 5 und 10",
+      max: 100,
+      table: true,
+      rows: [2, 5, 10],
+      rowTrain: "[2,5,10]",
+      mulProfile: "table",
+      numbers: [
+        { min: 1, max: 10, allowZero: false },
+        { min: 1, max: 10, allowZero: false },
+      ],
+      operators: [["mal"]],
+    },
+    {
+      id: "k2-1x1-mix",
+      grade: "2",
+      family: "product",
+      mode: "mixMD",
+      title: "Kleines 1×1 Mix",
+      subtitle: "Mal und Geteilt (1–9)",
+      max: 81,
+      table: true,
+      rows: [1, 2, 3, 4, 5, 6, 7, 8, 9],
+      rowTrain: "mixed",
+      mulProfile: "table9",
+      avoidTrivial: true,
+      numbers: [
+        { min: 1, max: 9, allowZero: false },
+        { min: 1, max: 9, allowZero: false },
+      ],
+      operators: [["mal", "geteilt"]],
+    },
+  ];
+
+  function buildTemplate(id) {
+    const tpl = TEMPLATES.find((t) => t.id === id);
+    if (!tpl) throw Error("Unbekannte Vorlage: " + id);
+    const maxWert = String(tpl.max);
+    const rowTrain = tpl.rowTrain || "mixed";
+    const mulProfile = tpl.mulProfile || "free";
+    const difficulty =
+      tpl.carry === "without" && tpl.mode === "plus"
+        ? "noCarry"
+        : tpl.carry === "without" && tpl.mode === "minus"
+          ? "noBorrow"
+          : tpl.carry === "with" && (tpl.mode === "plus" || tpl.mode === "minus")
+            ? tpl.mode === "plus"
+              ? "carry"
+              : "borrow"
+            : "standard";
+    const numbers = tpl.numbers.map((spec, i) => makeRangeSlot("n" + i, spec.min, spec.max, spec));
+    const operators = tpl.operators.map((allowed, i) => ({
+      id: "o" + i,
+      allowed: allowed.slice(),
+      query: false,
+    }));
+    const hasCustomQuery = numbers.some((n) => n.query) || tpl.resultRule;
+    const taskFormat = hasCustomQuery ? "positions" : "standard";
+    const legacy = {
+      maxWert,
+      rowTrain,
+      mulProfile,
+      difficulty,
+      taskFormat,
+      taskCount: "1",
+      ...(tpl.operandCount ? { operandCount: tpl.operandCount } : {}),
+      ...(tpl.chainLength ? { chainLength: tpl.chainLength } : {}),
+      ...(tpl.chainOps ? { chainOps: tpl.chainOps } : {}),
+      ...(tpl.pattern ? { chainPattern: tpl.pattern } : {}),
+    };
+    const config = {
+      schema: 1,
+      family: tpl.mode,
+      grade: String(tpl.grade),
+      numbers,
+      operators,
+      lengthMode: "fixed",
+      pattern: tpl.pattern || "free",
+      resultQuery: tpl.resultQuery !== undefined ? tpl.resultQuery : true,
+      ...(tpl.resultRule ? { resultRule: tpl.resultRule } : {}),
+      ...(tpl.resultValue !== undefined ? { resultValue: tpl.resultValue } : {}),
+      ...(tpl.resultMin !== undefined ? { resultMin: tpl.resultMin } : {}),
+      ...(tpl.resultMax !== undefined ? { resultMax: tpl.resultMax } : {}),
+      ...(tpl.resultStep ? { resultStep: tpl.resultStep } : {}),
+      ...(tpl.avoidTrivial ? { avoidTrivial: true } : {}),
+      format: "gap",
+      difficulty: "standard",
+      max: tpl.max,
+      intermediateMax: tpl.max,
+      carry: tpl.carry || "any",
+      rows: tpl.rows ? tpl.rows.slice() : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+      requireAllRows: !!(tpl.rows && tpl.rows.length < 10 && tpl.square !== "only"),
+      profile: mulProfile,
+      table: tpl.table !== undefined ? tpl.table : ["mal", "geteilt", "mixMD", "squareMal", "squareDiv"].includes(tpl.mode),
+      square: tpl.square || "normal",
+      taskCount: 1,
+      legacy,
+    };
+    return {
+      template: tpl,
+      mode: tpl.mode,
+      maxWert,
+      rowTrain,
+      mulProfile,
+      difficulty,
+      taskFormat,
+      config,
+    };
+  }
+
   const api = {
     clone,
     numberSlot,
+    describeSlot,
     fromLegacy,
     validate,
     domain,
@@ -708,6 +1662,11 @@
     generate,
     label,
     symbols,
+    MAX_LIMIT,
+    VALID_STEPS,
+    VALID_RESULT_STEPS,
+    TEMPLATES,
+    buildTemplate,
   };
   root.MatheBuilder = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
