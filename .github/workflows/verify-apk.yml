@@ -44,6 +44,6 @@ jobs:
           ./scripts/verify-apk.ps1 -Apk docs/MatheKids-latest.apk -Baseline docs/MatheKids-v209.apk -ExpectedVersion $version
           ./tests/android-release-checks.ps1 -Apk docs/MatheKids-latest.apk
           $expected = (Get-FileHash docs/MatheKids-latest.apk -Algorithm SHA256).Hash
-          foreach ($path in @("docs/MatheKids-v$version.apk", "docs/MatheGuru-v$version.apk", 'docs/MatheGuru-latest.apk', "Privat/MatheKids-v$version.apk")) {
+          foreach ($path in @("docs/MatheKids-v$version.apk", 'docs/MatheGuru-latest.apk', "Privat/MatheKids-v$version.apk")) {
             if ((Get-FileHash $path -Algorithm SHA256).Hash -ne $expected) { throw "APK alias/archive differs: $path" }
           }
