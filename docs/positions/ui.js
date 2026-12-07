@@ -16,11 +16,21 @@
   ];
   const supported = new Set(['plus','minus','mix','mal','geteilt','mixMD','mixALL','chain','squareMal','squareDiv']);
   const CUSTOM_PRESETS_KEY = 'mathCustomPresets_v1';
+  const CUSTOM_MIX_KEY = 'mathCustomMix_v1';
+  const ROW_PACKS = [
+    { id: 'core', label: 'Kern (2, 5, 10)', rows: [2, 5, 10] },
+    { id: 'hard', label: 'Schwere (6–9)', rows: [6, 7, 8, 9] },
+    { id: 'twoToNine', label: '2–9', rows: [2, 3, 4, 5, 6, 7, 8, 9] },
+    { id: 'even', label: 'Gerade', rows: [2, 4, 6, 8] },
+    { id: 'odd', label: 'Ungerade', rows: [3, 5, 7, 9] }
+  ];
   const mode = () => $('viewSelect').value;
   const family = () => families.find(f => f.modes.includes(mode())) || families[0];
   let selected = null, draft = null, dialog, anchor, restoring = false;
   let templatesOpen = false, templateTab = null, customStatusNote = '';
+  let mixCursor = 0;
   const recentKeys = new Map();
+  const analogyQueues = new Map();
 
   function el(tag, text, cls) {
     const node = document.createElement(tag);
@@ -54,11 +64,46 @@
     if (mode() === 'chain') { c.pattern = $('chainPattern').value; c.lengthMode = $('chainLength').value === 'mixed' ? 'mixed' : 'fixed'; }
     return c;
   }
-  function usesCustom(m) { return supported.has(m) && !!$('positionConfig')?.value; }
-  function generate(m) {
-    const c = config();
-    const diff = getDifficulty();
-    const effectiveDifficulty = diff === 'mixed' ? getAdaptiveDifficulty(m, diff) : diff;
+  function loadCustomPresets() {
+    try {
+      const raw = appStorage.getItem(CUSTOM_PRESETS_KEY);
+      const list = JSON.parse(raw || '[]');
+      return Array.isArray(list) ? list.filter(x => x && typeof x.id === 'string' && typeof x.mode === 'string') : [];
+    } catch (_) { return []; }
+  }
+  function saveCustomPresets(list) {
+    appStorage.setItem(CUSTOM_PRESETS_KEY, JSON.stringify(list.slice(0, 24)));
+  }
+  function loadMixIds() {
+    try {
+      const raw = appStorage.getItem(CUSTOM_MIX_KEY);
+      const list = JSON.parse(raw || '[]');
+      return Array.isArray(list) ? list.filter(id => typeof id === 'string') : [];
+    } catch (_) { return []; }
+  }
+  function saveMixIds(ids) {
+    appStorage.setItem(CUSTOM_MIX_KEY, JSON.stringify([...new Set(ids)]));
+  }
+  function loadActiveMixEntries() {
+    const ids = loadMixIds();
+    if (ids.length < 2) return [];
+    const presets = loadCustomPresets();
+    const entries = ids.map(id => presets.find(p => p.id === id)).filter(Boolean);
+    return entries.length >= 2 ? entries : [];
+  }
+  function usesCustom(m) {
+    return loadActiveMixEntries().length >= 2 || (supported.has(m) && !!$('positionConfig')?.value);
+  }
+  function generateForConfig(m, c, effectiveDifficulty) {
+    if (c.analogyPack && c.numbers?.length === 2 && (c.format || 'gap') === 'gap') {
+      const qKey = m + ':' + JSON.stringify(c);
+      let queue = analogyQueues.get(qKey);
+      if (!queue || !queue.length) {
+        queue = B.generateAnalogyPack(c, { effectiveDifficulty });
+        analogyQueues.set(qKey, queue);
+      }
+      return queue.shift();
+    }
     let task = B.generate(c, { effectiveDifficulty });
     const seen = recentKeys.get(m) || [];
     for (let retry = 0; retry < 6 && seen.includes(task.key); retry++) {
@@ -69,6 +114,27 @@
     recentKeys.set(m, seen);
     return task;
   }
+  function generate(m) {
+    const diff = getDifficulty();
+    const effectiveDifficulty = diff === 'mixed' ? getAdaptiveDifficulty(m, diff) : diff;
+    const mixEntries = loadActiveMixEntries();
+    if (mixEntries.length >= 2) {
+      for (let tries = 0; tries < mixEntries.length; tries++) {
+        const entry = mixEntries[mixCursor % mixEntries.length];
+        mixCursor++;
+        try {
+          const parsed = JSON.parse(entry.positionConfig);
+          if (parsed && !B.validate(parsed).length) {
+            const task = generateForConfig('mix:' + entry.id, parsed, effectiveDifficulty);
+            task.packLabel = entry.name;
+            if (Array.isArray(task.solutionLines)) task.solutionLines.push('Mix: ' + entry.name);
+            return task;
+          }
+        } catch (_) {}
+      }
+    }
+    return generateForConfig(m, config(), effectiveDifficulty);
+  }
   function quietKeyboard() {
     clearTimeout(window._autoNextTimeout); window._autoNextTimeout = null;
     if (document.activeElement?.matches('input,textarea')) document.activeElement.blur();
@@ -77,6 +143,7 @@
   function pick(m, open) {
     quietKeyboard(); closeViewSelectPopup();
     selected = null; customStatusNote = '';
+    if (!open && loadActiveMixEntries().length >= 2) saveMixIds([]);
     $('viewSelect').value = m; wechselAnsicht(false);
     appStorage.setItem('mathTileLast:' + family().id, m);
     if (open) openSettings(); else { closeSettings(false); scrollToTasks(); focusFirstTaskInput(true); }
@@ -125,6 +192,7 @@
     let limits='Bis '+max;
     if(c?.resultRule==='fixed')limits+=' · Ergebnis '+c.resultValue;
     else if(c?.resultRule==='range')limits+=' · Ergebnis '+c.resultMin+'–'+c.resultMax;
+    else if(c?.resultRule==='nextMultiple')limits+=' · Nächster '+(c.resultStep||100)+'er';
     else if(c?.resultRule==='max' && String(c.resultValue)!==String(max))limits+=' · Ergebnis bis '+c.resultValue;
     if(!['pyramid','grapes'].includes(f.id))limits+=' · '+query;
     return [detail,limits];
@@ -155,7 +223,7 @@
     if (typeof bridge?.setSettingsDialogOpen === 'function') bridge.setSettingsDialogOpen(dialog.open);
   }
   function finish(practice) {
-    if (practice && supported.has(mode())) {
+    if (practice && supported.has(mode()) && loadActiveMixEntries().length < 2) {
       try { B.generate(config()); } catch(e) { message(e.message); return; }
     }
     saveModeSettings(mode());
@@ -166,12 +234,22 @@
   function message(text) {
     const target = $('positionMessage'); if (!target) return;
     target.textContent = text || ''; target.hidden = !text;
-    $('positionPractice').disabled = !!text;
+    $('positionPractice').disabled = !!text && loadActiveMixEntries().length < 2;
   }
   function syncQuickMaxButtons() {
     const current = String($('maxWert')?.value || '');
     document.querySelectorAll('.position-quick-max button').forEach(btn => {
       btn.setAttribute('aria-pressed', btn.dataset.max === current ? 'true' : 'false');
+    });
+  }
+  function syncRowPackButtons() {
+    let raw = $('rowTrain')?.value || 'mixed';
+    let arr;
+    try { arr = JSON.parse(raw); } catch (_) { arr = String(raw).split(','); }
+    if (!Array.isArray(arr)) arr = [arr];
+    const current = arr.map(Number).filter(n => n >= 1 && n <= 10).sort((a, b) => a - b).join(',');
+    document.querySelectorAll('#positionRowPacks button').forEach(btn => {
+      btn.setAttribute('aria-pressed', btn.dataset.pack === current ? 'true' : 'false');
     });
   }
   function ensureMaxAtLeast(targetMax) {
@@ -185,6 +263,37 @@
     if (typeof updateViewSelectLabels === 'function') updateViewSelectLabels();
     syncQuickMaxButtons();
   }
+  function updateLivePreview(c) {
+    const box = $('positionLivePreview');
+    if (!box) return;
+    const list = box.querySelector('.position-live-items');
+    if (!list) return;
+    list.replaceChildren();
+    try {
+      const cfg = c || config();
+      if (B.validate(cfg).length) {
+        list.append(el('span', 'Bitte rote Markierung prüfen.', 'position-live-err'));
+        return;
+      }
+      if (cfg.analogyPack && cfg.numbers?.length === 2 && (cfg.format || 'gap') === 'gap') {
+        const pack = B.generateAnalogyPack(cfg);
+        list.append(el('span', pack.map(t => t.expression).join('  |  ')));
+        return;
+      }
+      const seen = new Set();
+      const exprs = [];
+      for (let k = 0; k < 8 && exprs.length < 2; k++) {
+        const t = B.generate(cfg);
+        if (!seen.has(t.expression) || k >= 6) {
+          seen.add(t.expression);
+          exprs.push(t.expression);
+        }
+      }
+      exprs.forEach(txt => list.append(el('span', txt, 'position-live-chip')));
+    } catch (e) {
+      list.append(el('span', 'Keine Aufgabe möglich.', 'position-live-err'));
+    }
+  }
   function commit(redraw = true) {
     $('positionConfig').value = JSON.stringify(draft);
     try { appStorage.setItem(modeSettingsKey(mode()), JSON.stringify({...snapshot(), positionConfig:$('positionConfig').value})); }
@@ -197,6 +306,7 @@
         if(b)b.textContent=B.describeSlot ? B.describeSlot(n) : (n.kind==='fixed'?String(n.value):n.min+'–'+n.max);
       }
       showErrors(errors);
+      updateLivePreview(c);
     }
   }
   function setGap(slot, checked) {
@@ -234,24 +344,14 @@
   }
   const cryptoId = () => Math.random().toString(36).slice(2,10);
 
-  function loadCustomPresets() {
-    try {
-      const raw = appStorage.getItem(CUSTOM_PRESETS_KEY);
-      const list = JSON.parse(raw || '[]');
-      return Array.isArray(list) ? list.filter(x => x && typeof x.id === 'string' && typeof x.mode === 'string') : [];
-    } catch (_) { return []; }
-  }
-  function saveCustomPresets(list) {
-    appStorage.setItem(CUSTOM_PRESETS_KEY, JSON.stringify(list.slice(0, 24)));
-  }
-  function saveCurrentAsCustomPreset(rawName) {
+  function buildPresetPayload(rawName) {
     const cur = config();
     const errs = B.validate(cur);
-    if (errs.length) { message(errs[0].message); return; }
+    if (errs.length) { message(errs[0].message); return null; }
     const cleanName = String(rawName || '').trim().slice(0, 40) ||
       (family().title + ' · bis ' + cur.max + ' (' + B.label(cur) + ')');
     const snap = snapshot();
-    const entry = {
+    return {
       id: 'cp_' + Date.now().toString(36) + '_' + cryptoId().slice(0, 4),
       name: cleanName,
       mode: mode(),
@@ -267,51 +367,52 @@
       positionConfig: JSON.stringify(cur),
       savedAt: Date.now()
     };
+  }
+  function saveCurrentAsCustomPreset(rawName) {
+    const entry = buildPresetPayload(rawName);
+    if (!entry) return;
     const list = loadCustomPresets();
     list.unshift(entry);
     saveCustomPresets(list);
-    customStatusNote = 'Vorlage „' + cleanName + '“ gespeichert.';
+    customStatusNote = 'Vorlage „' + entry.name + '“ gespeichert.';
     refresh();
   }
-  function applySavedCustomPreset(entry) {
-    if (!entry) return;
-    let parsed;
-    try { parsed = JSON.parse(entry.positionConfig); } catch (_) { message('Gespeicherte Vorlage ist ungültig.'); return; }
-    restoring = true;
-    if (mode() !== entry.mode) { $('viewSelect').value = entry.mode; wechselAnsicht(false); }
-    if (entry.maxWert && $('maxWert')) $('maxWert').value = entry.maxWert;
-    if (entry.mulProfile && $('mulProfile')) $('mulProfile').value = entry.mulProfile;
-    if (entry.rowTrain && $('rowTrain')) {
-      $('rowTrain').value = entry.rowTrain;
-      if (typeof syncRowChipsFromValue === 'function') syncRowChipsFromValue(entry.rowTrain);
-    }
-    if (entry.difficulty && $('difficulty')) {
-      const ok = [...$('difficulty').options].some(o => o.value === entry.difficulty);
-      if (ok) $('difficulty').value = entry.difficulty;
-    }
-    if (entry.taskFormat && $('taskFormat')) $('taskFormat').value = entry.taskFormat;
-    if (entry.operandCount && $('operandCount')) {
-      $('operandCount').value = entry.operandCount;
-      if (typeof updateOperandDigitsVisibility === 'function') updateOperandDigitsVisibility();
-    }
-    if (entry.mode === 'chain') {
-      if (entry.chainLength && $('chainLength')) $('chainLength').value = entry.chainLength;
-      if (entry.chainPattern && $('chainPattern')) $('chainPattern').value = entry.chainPattern;
-      if (entry.chainOps && $('chainOps')) {
-        $('chainOps').value = entry.chainOps;
-        if (typeof syncChainOps === 'function') syncChainOps();
-      }
-    }
-    $('positionConfig').value = JSON.stringify(parsed);
-    restoring = false;
-    saveModeSettings(entry.mode);
-    updateViewSelectLabels(); updateControlsVisibility(); updateSettingsSummary();
-    selected = null; templatesOpen = false;
-    customStatusNote = 'Vorlage „' + entry.name + '“ geladen.';
+  function updateExistingCustomPreset(entry) {
+    const updated = buildPresetPayload(entry.name);
+    if (!updated) return;
+    updated.id = entry.id;
+    const list = loadCustomPresets().map(x => x.id === entry.id ? updated : x);
+    saveCustomPresets(list);
+    customStatusNote = 'Vorlage „' + entry.name + '“ aktualisiert.';
     refresh();
   }
-  function applyTemplate(id) {
-    const built = B.buildTemplate(id);
+  function copyTemplateToCustom(tplId) {
+    const built = B.buildTemplate(tplId);
+    const list = loadCustomPresets();
+    const entry = {
+      id: 'cp_' + Date.now().toString(36) + '_' + cryptoId().slice(0, 4),
+      name: built.template.title.slice(0, 40),
+      mode: built.mode,
+      maxWert: built.maxWert,
+      rowTrain: built.rowTrain,
+      mulProfile: built.mulProfile,
+      difficulty: built.difficulty,
+      taskFormat: built.taskFormat,
+      operandCount: built.template.operandCount,
+      chainLength: built.template.chainLength,
+      chainOps: built.template.chainOps,
+      chainPattern: built.template.chainPattern,
+      positionConfig: JSON.stringify(built.config),
+      savedAt: Date.now()
+    };
+    list.unshift(entry);
+    saveCustomPresets(list);
+    customStatusNote = '„' + built.template.title + '“ zu Eigene kopiert.';
+    templateTab = 'custom';
+    templatesOpen = true;
+    refresh();
+  }
+  function applyBuiltConfig(built, noteText) {
     restoring = true;
     if (mode() !== built.mode) { $('viewSelect').value = built.mode; wechselAnsicht(false); }
     $('maxWert').value = built.maxWert;
@@ -325,11 +426,11 @@
       $('difficulty').value = ok ? built.difficulty : 'standard';
     }
     if ($('taskFormat')) $('taskFormat').value = built.taskFormat;
-    if (built.template.operandCount && $('operandCount')) {
+    if (built.template?.operandCount && $('operandCount')) {
       $('operandCount').value = built.template.operandCount;
       if (typeof updateOperandDigitsVisibility === 'function') updateOperandDigitsVisibility();
     }
-    if (built.mode === 'chain') {
+    if (built.mode === 'chain' && built.template) {
       if (built.template.chainLength && $('chainLength')) $('chainLength').value = built.template.chainLength;
       if (built.template.chainPattern && $('chainPattern')) $('chainPattern').value = built.template.chainPattern;
       if (built.template.chainOps && $('chainOps')) {
@@ -342,8 +443,118 @@
     saveModeSettings(built.mode);
     updateViewSelectLabels(); updateControlsVisibility(); updateSettingsSummary();
     selected = null; templatesOpen = false;
-    customStatusNote = 'Vorlage „' + built.template.title + '“ geladen.';
+    customStatusNote = noteText;
     refresh();
+  }
+  function applySavedCustomPreset(entry) {
+    if (!entry) return;
+    let parsed;
+    try { parsed = JSON.parse(entry.positionConfig); } catch (_) { message('Gespeicherte Vorlage ist ungültig.'); return; }
+    applyBuiltConfig({
+      mode: entry.mode,
+      maxWert: entry.maxWert || String(parsed.max || 100),
+      rowTrain: entry.rowTrain || 'mixed',
+      mulProfile: entry.mulProfile || parsed.profile || 'free',
+      difficulty: entry.difficulty || 'standard',
+      taskFormat: entry.taskFormat || 'positions',
+      template: {
+        operandCount: entry.operandCount,
+        chainLength: entry.chainLength,
+        chainOps: entry.chainOps,
+        chainPattern: entry.chainPattern
+      },
+      config: parsed
+    }, 'Vorlage „' + entry.name + '“ geladen.');
+  }
+  function applyTemplate(id) {
+    const built = B.buildTemplate(id);
+    applyBuiltConfig(built, 'Vorlage „' + built.template.title + '“ geladen.');
+  }
+  function applyWeaknessProfile() {
+    let pool = [];
+    try { pool = JSON.parse(appStorage.getItem('mathWrongPool') || '[]'); } catch (_) {}
+    const res = B.analyzeWeaknesses(pool);
+    if (!res) {
+      customStatusNote = 'Im Fehlerpool sind noch keine passenden Rechenfehler gespeichert.';
+      refresh();
+      return;
+    }
+    saveMixIds([]);
+    applyBuiltConfig(res, res.summary);
+  }
+  function stepDifficulty(direction) {
+    const tiers = [20, 100, 1000, 10000];
+    const curMax = Number($('maxWert')?.value || draft.max || 100);
+    if (direction > 0) {
+      const nextMax = tiers.find(t => t > curMax);
+      if (nextMax) {
+        const ratio = nextMax / Math.max(1, curMax);
+        $('maxWert').value = String(nextMax);
+        draft.max = nextMax;
+        draft.intermediateMax = nextMax;
+        draft.avoidTrivial = true;
+        draft.numbers.forEach(n => {
+          if (n.kind === 'range') {
+            n.min = Math.min(nextMax, Math.max(n.allowZero ? 0 : 1, Math.round(n.min * ratio)));
+            n.max = Math.min(nextMax, Math.max(n.min, Math.round(n.max * ratio)));
+          }
+        });
+        if (draft.resultRule === 'fixed' || draft.resultRule === 'max') {
+          draft.resultValue = Math.min(nextMax, Math.round((draft.resultValue ?? curMax) * ratio));
+        } else if (draft.resultRule === 'range') {
+          draft.resultMin = Math.min(nextMax, Math.round((draft.resultMin ?? 0) * ratio));
+          draft.resultMax = Math.min(nextMax, Math.round((draft.resultMax ?? curMax) * ratio));
+        }
+        customStatusNote = 'Stufe erhöht: Zahlen bis ' + nextMax + '.';
+      } else {
+        if (draft.operators.some(o => o.allowed.some(op => op === 'plus' || op === 'minus')) && draft.carry !== 'with') {
+          draft.carry = 'with';
+          if (mode() === 'plus' && $('difficulty')) $('difficulty').value = 'carry';
+          if (mode() === 'minus' && $('difficulty')) $('difficulty').value = 'borrow';
+          customStatusNote = 'Stufe erhöht: Aufgaben immer mit Übergang.';
+        } else {
+          draft.numbers.forEach(n => { n.query = true; });
+          draft.resultQuery = true;
+          $('taskFormat').value = 'positions';
+          draft.format = 'gap';
+          customStatusNote = 'Stufe erhöht: Lücken gemischt.';
+        }
+      }
+    } else {
+      const prevMax = [...tiers].reverse().find(t => t < curMax);
+      if (draft.carry === 'with' && draft.operators.some(o => o.allowed.some(op => op === 'plus' || op === 'minus'))) {
+        draft.carry = 'without';
+        delete draft.carryPlace;
+        if (mode() === 'plus' && $('difficulty')) $('difficulty').value = 'noCarry';
+        if (mode() === 'minus' && $('difficulty')) $('difficulty').value = 'noBorrow';
+        customStatusNote = 'Stufe erleichtert: Ohne Zehnerübergang.';
+      } else if (prevMax) {
+        const ratio = prevMax / Math.max(1, curMax);
+        $('maxWert').value = String(prevMax);
+        draft.max = prevMax;
+        draft.intermediateMax = prevMax;
+        draft.numbers.forEach(n => {
+          if (n.kind === 'range') {
+            n.max = Math.min(prevMax, Math.max(1, Math.round(n.max * ratio)));
+            n.min = Math.min(n.max, Math.round(n.min * ratio));
+            if (n.step && n.step > n.max) delete n.step;
+          } else if (n.kind === 'fixed') {
+            n.value = Math.min(prevMax, n.value);
+          }
+        });
+        if (draft.resultRule === 'fixed' || draft.resultRule === 'max') {
+          draft.resultValue = Math.min(prevMax, draft.resultValue ?? prevMax);
+        } else if (draft.resultRule === 'range') {
+          draft.resultMax = Math.min(prevMax, draft.resultMax ?? prevMax);
+          draft.resultMin = Math.min(draft.resultMax, draft.resultMin ?? 0);
+        } else if (draft.resultRule === 'nextMultiple' && draft.resultStep > prevMax) {
+          draft.resultStep = Math.min(100, prevMax);
+        }
+        customStatusNote = 'Stufe erleichtert: Zahlen bis ' + prevMax + '.';
+      }
+    }
+    updateViewSelectLabels();
+    commit();
   }
   function renderTemplatesSection(host) {
     if (!Array.isArray(B.TEMPLATES)) return;
@@ -352,13 +563,16 @@
     box.id = 'positionTemplates'; box.className = 'position-templates';
     box.open = templatesOpen;
     box.addEventListener('toggle', () => { templatesOpen = box.open; });
-    const sum = el('summary', '⚡ Schnellvorlagen & Eigene Vorlagen');
+    const sum = el('summary', '⚡ Schnellvorlagen, Mix & Eigene');
     box.append(sum);
     const body = el('div', null, 'position-templates-body');
     const tabs = el('div', null, 'position-template-tabs');
     for (const [id, label] of [['3','Kl. 3'],['4','Kl. 4'],['1','Kl. 1'],['2','Kl. 2'],['custom','Eigene']]) {
       tabs.append(button(label, () => { templateTab = id; templatesOpen = true; refresh(); }, templateTab === id));
     }
+    const weaknessBtn = button('🎯 Aus Fehlern bauen', applyWeaknessProfile);
+    weaknessBtn.className = 'position-weakness-btn';
+    tabs.append(weaknessBtn);
     body.append(tabs);
     if (templateTab === 'custom') {
       const saveRow = el('div', null, 'position-custom-save');
@@ -373,26 +587,71 @@
       saveRow.append(nameInput, saveBtn);
       body.append(saveRow);
       const list = loadCustomPresets();
+      const mixIds = loadMixIds();
       if (!list.length) {
-        body.append(el('p', 'Noch keine eigenen Vorlagen gespeichert. Konfiguriere unten deine Aufgaben und tippe auf „Speichern“.', 'position-summary'));
+        body.append(el('p', 'Noch keine eigenen Vorlagen gespeichert. Konfiguriere unten deine Aufgaben oder kopiere eine Schnellvorlage mit „+“.', 'position-summary'));
       } else {
         const grid = el('div', null, 'position-template-grid');
         list.forEach(entry => {
           const item = el('div', null, 'position-custom-item');
+          const mixCheck = document.createElement('input');
+          mixCheck.type = 'checkbox';
+          mixCheck.className = 'position-mix-check';
+          mixCheck.dataset.mgGlobal = '1';
+          mixCheck.checked = mixIds.includes(entry.id);
+          mixCheck.title = 'Für Übungs-Mix auswählen';
+          mixCheck.setAttribute('aria-label', entry.name + ' zum Mix hinzufügen');
+          mixCheck.onclick = e => e.stopPropagation();
+          mixCheck.onchange = () => {
+            const cur = loadMixIds();
+            if (mixCheck.checked) cur.push(entry.id);
+            else {
+              const idx = cur.indexOf(entry.id);
+              if (idx >= 0) cur.splice(idx, 1);
+            }
+            saveMixIds(cur);
+            refresh();
+          };
           const loadBtn = button('', () => applySavedCustomPreset(entry));
           loadBtn.className = 'position-template-card';
           loadBtn.append(el('strong', entry.name), el('span', (entry.mode || '') + ' · bis ' + (entry.maxWert || '?')));
+          const acts = el('div', null, 'position-custom-actions');
+          const updBtn = button('↻', () => updateExistingCustomPreset(entry));
+          updBtn.title = 'Mit aktueller Einstellung überschreiben';
+          updBtn.setAttribute('aria-label', 'Vorlage ' + entry.name + ' aktualisieren');
+          const shareBtn = button('🔗', () => {
+            applySavedCustomPreset(entry);
+            finish(false);
+            if (typeof window.rgOpenSingleModeShare === 'function') window.rgOpenSingleModeShare(entry.mode, false);
+          });
+          shareBtn.title = 'Diese Vorlage teilen';
+          shareBtn.setAttribute('aria-label', 'Vorlage ' + entry.name + ' einzeln teilen');
           const delBtn = button('✕', () => {
             saveCustomPresets(loadCustomPresets().filter(x => x.id !== entry.id));
+            saveMixIds(loadMixIds().filter(id => id !== entry.id));
             customStatusNote = 'Vorlage gelöscht.';
             refresh();
           });
-          delBtn.className = 'position-custom-del';
           delBtn.setAttribute('aria-label', 'Vorlage ' + entry.name + ' löschen');
-          item.append(loadBtn, delBtn);
+          acts.append(updBtn, shareBtn, delBtn);
+          item.append(mixCheck, loadBtn, acts);
           grid.append(item);
         });
         body.append(grid);
+        const validMixCount = mixIds.filter(id => list.some(p => p.id === id)).length;
+        const mixBar = el('div', null, 'position-mix-bar');
+        const startMix = button('▶ Mix üben (' + validMixCount + ' Vorlagen)', () => {
+          mixCursor = 0;
+          finish(true);
+        });
+        startMix.disabled = validMixCount < 2;
+        const shareMix = button('🔗 Mix teilen', () => {
+          finish(false);
+          if (typeof window.rgOpenSingleModeShare === 'function') window.rgOpenSingleModeShare(mode(), true);
+        });
+        shareMix.disabled = validMixCount < 2;
+        mixBar.append(startMix, shareMix);
+        body.append(mixBar);
       }
     } else {
       const f = family();
@@ -402,10 +661,16 @@
       const addCards = (items) => {
         const grid = el('div', null, 'position-template-grid');
         items.forEach(t => {
+          const row = el('div', null, 'position-template-row');
           const card = button('', () => applyTemplate(t.id));
           card.className = 'position-template-card';
           card.append(el('strong', t.title), el('span', t.subtitle));
-          grid.append(card);
+          const copyBtn = button('+', () => copyTemplateToCustom(t.id));
+          copyBtn.className = 'position-template-copy';
+          copyBtn.title = 'Zu Eigene kopieren';
+          copyBtn.setAttribute('aria-label', t.title + ' zu Eigene kopieren');
+          row.append(card, copyBtn);
+          grid.append(row);
         });
         body.append(grid);
       };
@@ -478,6 +743,13 @@
   function renderEditor() {
     const host = $('positionEditor'); host.replaceChildren();
     if (!supported.has(mode())) { host.hidden = true; return; } host.hidden = false;
+    const mixEntries = loadActiveMixEntries();
+    if (mixEntries.length >= 2) {
+      const banner = el('div', null, 'position-mix-banner');
+      banner.append(el('span', '🎯 Übungs-Mix aktiv (' + mixEntries.length + ' Vorlagen: ' + mixEntries.map(x => x.name).join(' · ') + ')'));
+      banner.append(button('Mix beenden', () => { saveMixIds([]); customStatusNote = 'Übungs-Mix beendet.'; refresh(); }));
+      host.append(banner);
+    }
     renderTemplatesSection(host);
     try { draft = config(); } catch(e) { host.append(el('p', e.message)); message(e.message); return; }
     if (customStatusNote) host.append(el('p', customStatusNote, 'position-note'));
@@ -515,14 +787,44 @@
     });
     const resBase = draft.resultRule === 'fixed' ? String(draft.resultValue)
       : draft.resultRule === 'range' ? (draft.resultMin + '–' + draft.resultMax)
+      : draft.resultRule === 'nextMultiple' ? ('→ ' + (draft.resultStep || 100) + 'er')
       : draft.resultRule === 'max' ? 'bis '+draft.resultValue : 'Ergebnis';
-    const resLabel = draft.resultStep && draft.resultStep > 1 ? resBase + ' · ' + draft.resultStep + 'er' : resBase;
+    const resLabel = draft.resultRule !== 'nextMultiple' && draft.resultStep && draft.resultStep > 1 ? resBase + ' · ' + draft.resultStep + 'er' : resBase;
     const resultPart = el('div',null,'position-term'); resultPart.append(el('span','=','position-equals'),box('result','Ergebnis',resLabel,'result')); equation.append(resultPart); host.append(equation);
     const gaps = draft.numbers.flatMap((n,i)=>n.query?[(i+1)+'. Zahl']:[]);
     if(draft.resultQuery) gaps.push('Ergebnis'); if(draft.operators.some(o=>o.query)) gaps.push('Rechenzeichen');
     host.append(el('p',gapEnabled ? 'Lücke: '+(gaps.join(' oder ') || 'Bitte mindestens eine wählen') : 'Abfrage: '+(draft.format === 'compare' ? 'Vergleichen' : 'Richtig oder falsch'),'position-summary'));
 
-    // Compact rules bar (Zehnerübergang + triviale Aufgaben vermeiden)
+    // 1-Tipp Lücken-Presets
+    if (gapEnabled) {
+      const gapBar = el('div', null, 'position-gap-presets');
+      gapBar.append(el('span', 'Lücke schnell:'));
+      const allNums = draft.numbers.every(n => n.query) && !draft.resultQuery && !draft.operators.some(o => o.query);
+      const onlyRes = draft.resultQuery && !draft.numbers.some(n => n.query) && !draft.operators.some(o => o.query);
+      const allGaps = draft.resultQuery && draft.numbers.every(n => n.query) && !draft.operators.some(o => o.query);
+      const onlyOps = !draft.resultQuery && !draft.numbers.some(n => n.query) && draft.operators.every(o => o.query);
+      gapBar.append(
+        button('Nur Ergebnis', () => {
+          draft.resultQuery = true; draft.numbers.forEach(n => n.query = false); draft.operators.forEach(o => o.query = false);
+          $('taskFormat').value = 'standard'; commit();
+        }, onlyRes),
+        button('Zahlen', () => {
+          draft.resultQuery = false; draft.numbers.forEach(n => n.query = true); draft.operators.forEach(o => o.query = false);
+          $('taskFormat').value = 'positions'; commit();
+        }, allNums),
+        button('Alle Lücken', () => {
+          draft.resultQuery = true; draft.numbers.forEach(n => n.query = true); draft.operators.forEach(o => o.query = false);
+          $('taskFormat').value = 'positions'; commit();
+        }, allGaps),
+        button('Zeichen', () => {
+          draft.resultQuery = false; draft.numbers.forEach(n => n.query = false); draft.operators.forEach(o => o.query = true);
+          $('taskFormat').value = 'operator'; commit();
+        }, onlyOps)
+      );
+      host.append(gapBar);
+    }
+
+    // Compact rules bar (Zehnerübergang + Stellenwert + triviale Aufgaben + Analogie-Päckchen)
     const rules = el('div', null, 'position-rules');
     const hasAddSub = draft.operators.some(o => o.allowed.some(op => op === 'plus' || op === 'minus'));
     if (hasAddSub) {
@@ -531,21 +833,45 @@
       for (const [val, lbl] of [['any','Egal'],['without','Ohne'],['with','Mit']]) {
         carryRow.append(button(lbl, () => {
           draft.carry = val;
+          if (val !== 'with') delete draft.carryPlace;
           if (mode() === 'plus' && $('difficulty')) $('difficulty').value = val === 'with' ? 'carry' : val === 'without' ? 'noCarry' : 'standard';
           if (mode() === 'minus' && $('difficulty')) $('difficulty').value = val === 'with' ? 'borrow' : val === 'without' ? 'noBorrow' : 'standard';
           commit();
         }, (draft.carry || 'any') === val));
       }
       rules.append(carryRow);
+      if (draft.carry === 'with') {
+        const placeRow = el('div', null, 'position-rule-row');
+        placeRow.append(el('span', 'Stelle:'));
+        for (const [val, lbl] of [['any','Jeder'],['ones','Einer (→10)'],['tens','Zehner (→100)'],['hundreds','Hunderter (→1000)'],['multi','Mehrfach']]) {
+          placeRow.append(button(lbl, () => {
+            if (val === 'any') delete draft.carryPlace; else draft.carryPlace = val;
+            commit();
+          }, (draft.carryPlace || 'any') === val));
+        }
+        rules.append(placeRow);
+      }
     }
-    rules.append(checkbox('Einfache ×0/×1/÷1/+0 vermeiden', !!draft.avoidTrivial, v => {
+    const checksWrap = el('div', null, 'position-checks-row');
+    checksWrap.append(checkbox('Einfache ×0/×1/÷1/+0 vermeiden', !!draft.avoidTrivial, v => {
       if (v) draft.avoidTrivial = true; else delete draft.avoidTrivial;
       commit();
     }));
+    if (draft.numbers.length === 2) {
+      checksWrap.append(checkbox('Analogie-Päckchen (3 verwandte)', !!draft.analogyPack, v => {
+        if (v) draft.analogyPack = true; else delete draft.analogyPack;
+        commit();
+      }));
+    }
+    rules.append(checksWrap);
     host.append(rules);
 
-    // Compact multi-config helper actions
+    // Compact multi-config & Leichter/Schwerer actions
     const actions = el('div', null, 'position-actions');
+    actions.append(
+      button('Leichter', () => stepDifficulty(-1)),
+      button('Schwerer', () => stepDifficulty(1))
+    );
     if (draft.numbers.length === 2 && !draft.table) {
       actions.append(button('1. ↔ 2. Zahl', () => {
         const a = B.clone(draft.numbers[0]), b = B.clone(draft.numbers[1]);
@@ -571,9 +897,23 @@
     if (family().modes.filter(m => m !== mode() && supported.has(m)).length > 0) {
       actions.append(button('Auf Gruppe kopieren', copyToFamilySiblings));
     }
-    if (actions.children.length) host.append(actions);
+    host.append(actions);
 
     if (selected) renderSlot(host);
+
+    // Live-Vorschau
+    const live = el('div', null, 'position-live-preview');
+    live.id = 'positionLivePreview';
+    const liveHead = el('div', null, 'position-live-head');
+    liveHead.append(el('small', draft.analogyPack ? 'Live-Vorschau (Päckchen):' : 'Live-Vorschau:'));
+    const reroll = button('↻', () => updateLivePreview(config()));
+    reroll.className = 'position-live-reroll';
+    reroll.setAttribute('aria-label', 'Neue Live-Beispiele');
+    liveHead.append(reroll);
+    live.append(liveHead, el('div', null, 'position-live-items'));
+    host.append(live);
+    updateLivePreview(draft);
+
     const previewButton = button('5 Beispielaufgaben', () => {
       const list = el('div',null,'position-examples');
       try {
@@ -595,6 +935,7 @@
     showErrors(B.validate(draft));
     applyVisibility();
     syncQuickMaxButtons();
+    syncRowPackButtons();
   }
   function showErrors(errors) {
     message([...new Set(errors.map(e=>e.message))].join(' '));
@@ -607,11 +948,20 @@
     const panel = el('section',null,'position-detail');
     if (selected === 'result') {
       panel.append(el('h4','Ergebnis einstellen'));
+      const canNextMultiple = draft.numbers.length === 2 &&
+        draft.operators.every(o => o.allowed.every(op => op === 'plus' || op === 'minus'));
       const choices = [['auto','Aus der Rechnung berechnen'],['max','Höchstens'],['fixed','Genau'],['range','Bereich (Von–Bis)']];
+      if (canNextMultiple) choices.push(['nextMultiple', 'Nächster 10er/100er/1000er']);
       const ruleBtns = el('div', null, 'position-buttons');
       choices.forEach(([value,label])=>ruleBtns.append(button(label,()=>{
         draft.resultRule=value;
         if (value === 'range') { draft.resultMin ??= 0; draft.resultMax ??= draft.max; }
+        else if (value === 'nextMultiple') {
+          draft.resultStep = draft.max >= 1000 ? 1000 : 100;
+          draft.resultQuery = false;
+          draft.numbers[1].query = true;
+          $('taskFormat').value = 'positions';
+        }
         else draft.resultValue??=draft.max;
         commit();
       },(draft.resultRule||'auto')===value)));
@@ -623,20 +973,35 @@
           numberInput('Bis', draft.resultMax ?? draft.max, v => draft.resultMax = v)
         );
         panel.append(inputs);
+      } else if (draft.resultRule === 'nextMultiple') {
+        const nextGroup = el('div', null, 'position-detail-group');
+        nextGroup.append(el('small', 'Ziel-Stelle (nächster)'));
+        const nextRow = el('div', null, 'position-buttons');
+        for (const step of [10, 100, 1000]) {
+          nextRow.append(button(step + 'er', () => {
+            ensureMaxAtLeast(step);
+            draft.resultStep = step;
+            commit();
+          }, draft.resultStep === step));
+        }
+        nextGroup.append(nextRow);
+        panel.append(nextGroup);
       } else if (draft.resultRule && draft.resultRule !== 'auto') {
         panel.append(numberInput('Ergebnis',draft.resultValue,v=>draft.resultValue=v));
       }
-      const stepGroup = el('div', null, 'position-detail-group');
-      stepGroup.append(el('small', 'Ergebnis-Schrittweite'));
-      const stepRow = el('div', null, 'position-buttons');
-      for (const [step, lbl] of [[1,'Egal'],[10,'Glatte 10er'],[100,'Glatte 100er']]) {
-        stepRow.append(button(lbl, () => {
-          if (step === 1) delete draft.resultStep; else draft.resultStep = step;
-          commit();
-        }, (draft.resultStep || 1) === step));
+      if (draft.resultRule !== 'nextMultiple') {
+        const stepGroup = el('div', null, 'position-detail-group');
+        stepGroup.append(el('small', 'Ergebnis-Schrittweite'));
+        const stepRow = el('div', null, 'position-buttons');
+        for (const [step, lbl] of [[1,'Egal'],[10,'Glatte 10er'],[100,'Glatte 100er']]) {
+          stepRow.append(button(lbl, () => {
+            if (step === 1) delete draft.resultStep; else draft.resultStep = step;
+            commit();
+          }, (draft.resultStep || 1) === step));
+        }
+        stepGroup.append(stepRow);
+        panel.append(stepGroup);
       }
-      stepGroup.append(stepRow);
-      panel.append(stepGroup);
     } else {
       const i = draft.numbers.findIndex(n=>n.id===selected), n = draft.numbers[i];
       if (n) {
@@ -772,6 +1137,26 @@
       }
       maxInput.after(quickMax);
     }
+    const rowChips = $('rowChips');
+    if (rowChips && !$('positionRowPacks')) {
+      const packs = el('div', null, 'position-row-packs');
+      packs.id = 'positionRowPacks';
+      ROW_PACKS.forEach(p => {
+        const b = button(p.label, () => {
+          if (p.rows.includes(10) && $('mulProfile')?.value === 'table9') {
+            $('mulProfile').value = 'table';
+            if (typeof normalizeMulProfileControls === 'function') normalizeMulProfileControls();
+          }
+          if (typeof syncRowChipsFromValue === 'function') syncRowChipsFromValue(p.rows);
+          else $('rowTrain').value = JSON.stringify(p.rows);
+          saveModeSettings(mode());
+          refresh();
+        });
+        b.dataset.pack = p.rows.slice().sort((a, b) => a - b).join(',');
+        packs.append(b);
+      });
+      rowChips.before(packs);
+    }
     const more=document.createElement('details');more.id='positionLegacyOptions';
     more.innerHTML='<summary>Weitere Einstellungen</summary><div class="position-legacy-body"></div>';
     const keep=new Set(['positionConfig','tileFamilyOptions','positionEditor','maxValueGroup','rowGroup']);
@@ -803,12 +1188,13 @@
       else {
         syncQuickMaxButtons();
         const errors=B.validate(config());message(errors.map(x=>x.message).join(' '));
+        updateLivePreview(config());
       }
     });
     document.addEventListener('click',e=>{if(e.target.closest('.row-chip'))setTimeout(refresh,0);});
     const reset=window.resetSelectedModeSettings;window.resetSelectedModeSettings=function(){reset();refresh();};
     refresh();
   }
-  window.MathePositions={usesCustom,generate,config,refresh,openSettings,families,applyTemplate};
+  window.MathePositions={usesCustom,generate,config,refresh,openSettings,families,applyTemplate,applyWeaknessProfile};
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();
 })();

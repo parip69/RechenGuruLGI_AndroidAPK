@@ -354,9 +354,9 @@ test('Constructive sampler solves tough Klasse 3-4 constraints reliably and fast
  for(let i=0;i<30;i++){const t=B.generate(bigDiv,{rng});check(t,bigDiv);assert(t.numbers[0]%t.numbers[1]===0);}
 });
 test('All Klasse 1-4 templates pass validation and generate 30 valid uniquely solvable tasks',()=>{
- assert(B.TEMPLATES.length>=25);
- assert(B.TEMPLATES.filter(t=>t.grade==='3').length>=8);
- assert(B.TEMPLATES.filter(t=>t.grade==='4').length>=8);
+ assert(B.TEMPLATES.length>=31);
+ assert(B.TEMPLATES.filter(t=>t.grade==='3').length>=12);
+ assert(B.TEMPLATES.filter(t=>t.grade==='4').length>=12);
  for(const tpl of B.TEMPLATES){
   const built=B.buildTemplate(tpl.id);
   assert.deepEqual(B.validate(built.config),[],tpl.id);
@@ -375,4 +375,84 @@ test('Invalid step, parity combination, empty domain, and invalid result range f
  assert(B.validate(c).some(e=>e.field==='n0'));
  const d=base('plus');d.resultRule='range';d.resultMin=80;d.resultMax=20;
  assert(B.validate(d).some(e=>e.field==='result'));
+});
+test('nextMultiple targets next 10, 100 and 1000 cleanly for addition and subtraction',()=>{
+ for(const [step,max,aMin,aMax,bMax] of [[10,100,11,89,9],[100,1000,101,899,99],[1000,10000,1010,8990,990]]){
+  const p=base('plus');p.max=p.intermediateMax=max;
+  p.numbers[0]=B.numberSlot('n0',aMin,aMax);p.numbers[1]={...B.numberSlot('n1',1,bMax),allowZero:false,query:true};
+  p.resultQuery=false;p.resultRule='nextMultiple';p.resultStep=step;
+  assert.deepEqual(B.validate(p),[]);
+  for(let i=0;i<25;i++){
+   const t=B.generate(p,{rng});check(t,p);
+   assert.equal(t.rhs%step,0);
+   assert(t.rhs>t.numbers[0]&&t.rhs<=t.numbers[0]+step);
+  }
+ }
+ const m=base('minus');m.max=m.intermediateMax=1000;
+ m.numbers[0]=B.numberSlot('n0',101,999);m.numbers[1]={...B.numberSlot('n1',1,100),allowZero:false,query:true};
+ m.resultQuery=false;m.resultRule='nextMultiple';m.resultStep=100;
+ for(let i=0;i<25;i++){
+  const t=B.generate(m,{rng});check(t,m);
+  assert.equal(t.rhs%100,0);
+  assert(t.rhs<t.numbers[0]&&t.rhs>=t.numbers[0]-100);
+ }
+});
+test('Place-specific carry and borrow constraints enforce ones, tens, hundreds and multi-place',()=>{
+ for(const place of ['ones','tens','hundreds','multi']){
+  const p=base('mix');p.max=p.intermediateMax=10000;p.carry='with';p.carryPlace=place;
+  p.numbers[0]=B.numberSlot('n0',100,8999);p.numbers[1]=B.numberSlot('n1',100,4999);
+  assert.deepEqual(B.validate(p),[]);
+  for(let i=0;i<20;i++){
+   const t=B.generate(p,{rng});check(t,p);
+   const [a,b]=t.numbers,op=t.ops[0];
+   const o=op==='plus'?(a%10)+(b%10)>=10:(a%10)<(b%10);
+   const te=op==='plus'?(a%100)+(b%100)>=100:(a%100)<(b%100);
+   const h=op==='plus'?(a%1000)+(b%1000)>=1000:(a%1000)<(b%1000);
+   if(place==='ones')assert(o);
+   if(place==='tens')assert(te);
+   if(place==='hundreds')assert(h);
+   if(place==='multi')assert((o?1:0)+(te?1:0)+(h?1:0)>=2);
+  }
+ }
+ const bad=base('plus');bad.carry='with';bad.carryPlace='ones';
+ bad.numbers[0]={...B.numberSlot('n0',10,90),step:10};
+ bad.numbers[1]={...B.numberSlot('n1',10,90),step:10};
+ assert(B.validate(bad).some(e=>e.field==='carry'));
+});
+test('Analogy packs produce 3 coherent valid tasks across operators and number tiers',()=>{
+ for(const [mode,max] of [['plus',100],['minus',1000],['mal',10000],['geteilt',10000]]){
+  const c=base(mode);c.table=false;c.max=c.intermediateMax=max;c.analogyPack=true;
+  c.numbers[0]=B.numberSlot('n0',2,max===100?90:max===1000?900:9000);
+  c.numbers[1]=B.numberSlot('n1',2,max===100?20:90);
+  assert.deepEqual(B.validate(c),[]);
+  const pack=B.generateAnalogyPack(c,{rng});
+  assert.equal(pack.length,3);
+  const exprs=new Set(pack.map(t=>t.expression));
+  assert.equal(exprs.size,3);
+  pack.forEach(t=>check(t,c));
+ }
+});
+test('Weakness analyzer converts wrongPool patterns into valid targeted configs',()=>{
+ assert.equal(B.analyzeWeaknesses([]),null);
+ const mulPool=[
+  {op:'mal',a:7,b:8,res:56,wrongCount:4},
+  {op:'geteilt',a:63,b:7,res:9,wrongCount:3},
+  {op:'mal',a:7,b:6,res:42,wrongCount:2},
+  {op:'plus',a:12,b:9,res:21,wrongCount:1}
+ ];
+ const mulPlan=B.analyzeWeaknesses(mulPool);
+ assert(mulPlan&&mulPlan.config);
+ assert.deepEqual(B.validate(mulPlan.config),[]);
+ assert(mulPlan.config.rows.includes(7));
+ check(B.generate(mulPlan.config,{rng}),mulPlan.config);
+
+ const carryPool=[
+  {op:'minus',a:432,b:187,res:245,wrongCount:5},
+  {op:'plus',a:286,b:149,res:435,wrongCount:4}
+ ];
+ const carryPlan=B.analyzeWeaknesses(carryPool);
+ assert(carryPlan&&carryPlan.config);
+ assert.equal(carryPlan.config.carry,'with');
+ assert.deepEqual(B.validate(carryPlan.config),[]);
+ check(B.generate(carryPlan.config,{rng}),carryPlan.config);
 });
