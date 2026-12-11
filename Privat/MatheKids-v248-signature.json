@@ -1,0 +1,11 @@
+{
+  "Package": "de.parip69.rechengurulgi",
+  "VersionCode": 248,
+  "VersionName": "248",
+  "CertificateSHA256": "3e3a9ad569b2e7abb9f8f77ea3e765832c81e2505f38a41f36be49f5ca79c4bc",
+  "FileSHA256": "1aea8b9f3b59b53572e686404e1744c5f976d2c4a367b10000a9f8d41a1e52cc",
+  "Debuggable": false,
+  "V1": true,
+  "V2": true,
+  "V3": true
+}
