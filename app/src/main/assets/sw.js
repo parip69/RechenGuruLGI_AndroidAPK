@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rechenguru-lgi-v249';
+const CACHE_NAME = 'rechenguru-lgi-v250';
 const CACHE_PREFIX = 'rechenguru-lgi-v';
 const PRECACHE_URLS = [
   './',
