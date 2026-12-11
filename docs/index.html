@@ -14,7 +14,7 @@
     <meta property="og:locale" content="de_DE" />
     <meta property="og:title" content="Mathe Kids – Rechnen üben, spielerisch lernen" />
     <meta property="og:description" content="Mathe Kids öffnen und die aktuelle Android-App herunterladen. Auf Wunsch lassen sich Rechen-Einstellungen mit dem Link teilen." />
-    <meta property="og:url" content="https://parip69.github.io/RechenGuruLGI_AndroidAPK/?v=248&amp;update-check=248&amp;preview=whatsapp-v1" />
+    <meta property="og:url" content="https://parip69.github.io/RechenGuruLGI_AndroidAPK/?v=249&amp;update-check=249&amp;preview=whatsapp-v1" />
     <meta property="og:image" content="https://parip69.github.io/RechenGuruLGI_AndroidAPK/icons/share-preview-whatsapp-v1.jpg" />
     <meta property="og:image:type" content="image/jpeg" />
     <meta property="og:image:width" content="1200" />
@@ -13718,7 +13718,7 @@ html, body { margin: 0; padding: 0; background: #fff !important; color: #000 !im
 
     <script>
       (function () {
-        const SW_VERSION = "rechenguru-lgi-v248";
+        const SW_VERSION = "rechenguru-lgi-v249";
         const INSTALL_UI_MODES = Object.freeze({
           APK: "apk",
           STANDALONE: "standalone",
@@ -14440,7 +14440,7 @@ html, body { margin: 0; padding: 0; background: #fff !important; color: #000 !im
     </script>
 
     <script>
-      /* Update-Prüfung v66 – sichtbarer Dialog, Fokus-/Tastatur-Sperre während der Prüfung. */
+      /* Update-Suche und Installationsbestätigung. */
       (function () {
         const RELEASE_INDEX = "https://parip69.github.io/RechenGuruLGI_AndroidAPK/";
         window.__appUpdateDialogOpen = false;
@@ -14505,24 +14505,6 @@ html, body { margin: 0; padding: 0; background: #fff !important; color: #000 !im
           } catch (_) {}
         }
 
-        function showUpdateStatus(text, kind) {
-          const el = document.getElementById("appUpdateStatus");
-          if (!el) return;
-          el.textContent = text;
-          el.classList.add("show");
-          el.style.borderColor =
-            kind === "ok"
-              ? "rgba(45,106,79,.55)"
-              : kind === "new"
-                ? "rgba(37,99,235,.55)"
-                : "rgba(188,71,73,.55)";
-        }
-
-        function hideCompactStatus() {
-          const el = document.getElementById("appUpdateStatus");
-          if (el) el.classList.remove("show");
-        }
-
         function setDialogContent({ title, text, kind = "ok", busy = false, installVersion = null, download = false }) {
           const dialog = document.getElementById("appUpdateDialog");
           const titleEl = document.getElementById("appUpdateDialogTitle");
@@ -14576,7 +14558,6 @@ html, body { margin: 0; padding: 0; background: #fff !important; color: #000 !im
           }
           document.body.style.overflow = "";
           window.__appUpdateDialogOpen = false;
-          hideCompactStatus();
           // Absichtlich KEIN automatischer Rückfokus auf die Aufgabe.
           // Die Tastatur öffnet sich erst wieder, wenn die Aufgabe angetippt wird.
           closeKeyboardAndTaskFocus();
@@ -14612,7 +14593,15 @@ html, body { margin: 0; padding: 0; background: #fff !important; color: #000 !im
           pending.resolve(version);
         };
 
-        async function fetchRemoteVersion() {
+        let remoteVersionRequest = null;
+        function fetchRemoteVersion() {
+          if (!remoteVersionRequest) {
+            remoteVersionRequest = requestRemoteVersion().finally(() => { remoteVersionRequest = null; });
+          }
+          return remoteVersionRequest;
+        }
+
+        async function requestRemoteVersion() {
           const bridge = typeof getAndroidBridge === "function" ? getAndroidBridge() : null;
           if (bridge && typeof bridge.checkLatestVersion === "function") {
             return new Promise((resolve, reject) => {
@@ -14658,35 +14647,6 @@ html, body { margin: 0; padding: 0; background: #fff !important; color: #000 !im
           throw lastError || new Error("Server nicht erreichbar");
         }
 
-        async function forceWebUpdate(remoteVersion) {
-          openUpdateDialog({
-            title: "Update wird installiert",
-            text: `Version V${remoteVersion} wird geladen. Die App startet danach neu.`,
-            kind: "new",
-            busy: true,
-          });
-          try {
-            if ("serviceWorker" in navigator) {
-              const regs = await navigator.serviceWorker.getRegistrations();
-              await Promise.all(
-                regs.map(async (reg) => {
-                  try { await reg.update(); } catch (_) {}
-                }),
-              );
-            }
-            if ("caches" in window) {
-              const keys = await caches.keys();
-              await Promise.all(keys.map((key) => caches.delete(key)));
-            }
-          } catch (_) {}
-
-          const u = new URL(RELEASE_INDEX);
-          u.searchParams.set("update", String(remoteVersion));
-          u.searchParams.set("t", String(Date.now()));
-          u.hash = location.hash;
-          location.replace(u.toString());
-        }
-
         function showUpdateToast(message) {
           let el = document.getElementById("appUpdateToast");
           if (!el) {
@@ -14706,46 +14666,54 @@ html, body { margin: 0; padding: 0; background: #fff !important; color: #000 !im
           try { return appStorage.getItem(UPDATE_MODE_KEY) === "auto" ? "auto" : "ask"; } catch (_) { return "ask"; }
         }
 
+        let updateCheckPending = false;
+        let nativeUpdateInProgress = false;
         let nativeUpdateVersion = null;
+
+        function updateButtonState() {
+          const btn = document.getElementById("appUpdateBtn");
+          if (!btn) return;
+          btn.disabled = updateCheckPending || nativeUpdateInProgress;
+          btn.textContent = updateCheckPending ? "…" : btn.dataset.label || "↻";
+        }
+
         window.__matheNativeUpdate = function (state) {
-          if (state.title.startsWith('Update wird heruntergeladen') && !window.__appUpdateDialogOpen) return;
-          openUpdateDialog({
-            title: state.title,
-            text: state.text,
-            kind: state.kind,
-            installVersion: state.kind === 'error' ? nativeUpdateVersion : null,
-          });
+          nativeUpdateInProgress = state.kind !== "error" && state.title !== "Android-Installation geöffnet";
+          updateButtonState();
+          if (state.kind === "error") {
+            openUpdateDialog({
+              title: state.title,
+              text: state.text,
+              kind: "error",
+              installVersion: nativeUpdateVersion,
+            });
+          }
         };
 
-        // Native Android downloads directly; older wrappers retain their browser fallback.
-        // PWA installations continue updating their service worker.
+        // Older Android wrappers retain the browser download fallback.
         async function installRemote(remoteVersion) {
-          openUpdateDialog({
-            title: "Aktualisierung läuft",
-            text: `Version V${remoteVersion} wird geladen …`,
-            kind: "new",
-            busy: true,
-          });
           const isLocalFile = location.protocol !== "https:" && location.protocol !== "http:";
 
           if (isAndroidApp()) {
             const apkUrl = RELEASE_INDEX + "MatheKids-v" + encodeURIComponent(remoteVersion) + ".apk?update-check=apk";
             const native = typeof getAndroidBridge === "function" ? getAndroidBridge() : null;
             if (native && typeof native.downloadAndInstallUpdate === "function") {
+              closeUpdateDialog();
               nativeUpdateVersion = remoteVersion;
+              nativeUpdateInProgress = true;
+              updateButtonState();
               try {
                 if (!native.downloadAndInstallUpdate(String(remoteVersion))) throw new Error("Bitte starte die Update-Prüfung erneut.");
+                showUpdateToast("Update wird im Hintergrund heruntergeladen.");
               } catch (error) {
+                nativeUpdateInProgress = false;
+                updateButtonState();
                 openUpdateDialog({ title: "Update nicht gestartet", text: error?.message || "Bitte versuche es erneut.", kind: "error", installVersion: remoteVersion });
               }
               return;
             }
             if (native && typeof native.openExternal === "function" && native.openExternal(apkUrl)) {
-              openUpdateDialog({
-                title: "APK-Download geöffnet",
-                text: `Version V${remoteVersion} wird im Browser heruntergeladen. Öffne danach die heruntergeladene APK und bestätige die Installation auf deinem Gerät.`,
-                kind: "new",
-              });
+              closeUpdateDialog();
               return;
             }
             openUpdateDialog({
@@ -14755,6 +14723,13 @@ html, body { margin: 0; padding: 0; background: #fff !important; color: #000 !im
             });
             return;
           }
+
+          openUpdateDialog({
+            title: "Aktualisierung läuft",
+            text: `Version V${remoteVersion} wird geladen …`,
+            kind: "new",
+            busy: true,
+          });
 
           async function applyServiceWorkerUpdate() {
             if (isLocalFile || !("serviceWorker" in navigator)) return false;
@@ -14840,7 +14815,7 @@ html, body { margin: 0; padding: 0; background: #fff !important; color: #000 !im
           const available = Number.isFinite(remoteVersion);
           btn.classList.toggle("update-available", available);
           btn.dataset.label = available ? `↻ V${remoteVersion}` : "↻";
-          btn.textContent = btn.dataset.label;
+          updateButtonState();
           btn.title = available ? `Neue Version V${remoteVersion} verfügbar · Lange drücken für Update-Einstellungen` : "Update prüfen · Lange drücken für Update-Einstellungen";
           btn.setAttribute("aria-label", btn.title);
         }
@@ -14862,8 +14837,8 @@ html, body { margin: 0; padding: 0; background: #fff !important; color: #000 !im
           overlay.innerHTML =
             '<div class="appUpdateDialogCard">' +
             '<div class="appUpdateDialogTitle">Update-Einstellung</div>' +
-            '<label class="appShareChoice"><input type="radio" name="appUpdateMode" value="ask"><span><strong>Manuell</strong><small>Beim Antippen von „Update“ wird geprüft und nachgefragt, ob installiert werden soll.</small></span></label>' +
-            '<label class="appShareChoice"><input type="radio" name="appUpdateMode" value="auto"><span><strong>Automatisch aktualisieren</strong><small>Beim Start wird geprüft und das Update geladen. Android verlangt anschließend deine Installationsbestätigung.</small></span></label>' +
+            '<label class="appShareChoice"><input type="radio" name="appUpdateMode" value="ask"><span><strong>Manuell</strong><small>Die Suche startet beim Antippen von „Update“.</small></span></label>' +
+            '<label class="appShareChoice"><input type="radio" name="appUpdateMode" value="auto"><span><strong>Im Hintergrund suchen</strong><small>Beim Start zeigt der Update-Button eine verfügbare Version an. Installiert wird erst nach deiner Bestätigung.</small></span></label>' +
             '<div class="appUpdateDialogActions">' +
             '<button class="appUpdateDialogBtn secondary" type="button" data-act="cancel">Abbrechen</button>' +
             '<button class="appUpdateDialogBtn" type="button" data-act="save">Speichern</button></div></div>';
@@ -14876,113 +14851,63 @@ html, body { margin: 0; padding: 0; background: #fff !important; color: #000 !im
               const mode = overlay.querySelector("input:checked")?.value === "auto" ? "auto" : "ask";
               try { appStorage.setItem(UPDATE_MODE_KEY, mode); } catch (_) {}
               close();
-              showUpdateToast(mode === "auto" ? "Update: automatisch laden" : "Update: manuell");
+              showUpdateToast(mode === "auto" ? "Update: im Hintergrund suchen" : "Update: manuell");
             }
           });
           document.body.appendChild(overlay);
         }
 
-        async function checkForUpdate(event, options) {
-          const auto = options?.auto === true;
-          try {
-            event?.preventDefault?.();
-            event?.stopPropagation?.();
-          } catch (_) {}
+        async function checkForUpdate(event) {
+          event?.preventDefault();
+          event?.stopPropagation();
+          if (updateCheckPending || nativeUpdateInProgress || window.__appUpdateDialogOpen) return;
 
-          const btn = document.getElementById("appUpdateBtn");
           const installedVersion = getInstalledVersion();
-          closeKeyboardAndTaskFocus();
-
-          if (btn) {
-            btn.disabled = true;
-            btn.textContent = "…";
-          }
-
-          if (!auto) openUpdateDialog({
-            title: "Update prüfen",
-            text: `Installierte Version: V${installedVersion}\nDie aktuelle Version wird gesucht …`,
-            busy: true,
-          });
-
-
+          updateCheckPending = true;
+          updateButtonState();
           try {
             const remoteVersion = await fetchRemoteVersion();
-
-            markUpdateButton(remoteVersion > installedVersion ? remoteVersion : NaN);
-            if (remoteVersion > installedVersion) {
-              if (auto || getUpdateMode() === "auto") {
-                await installRemote(remoteVersion);
-                return;
-              }
-              if (isAndroidApp()) {
-                const text = `Auf diesem Gerät: V${installedVersion}\nAuf dem Server: V${remoteVersion}\n\nNeue APK jetzt herunterladen und installieren?`;
-                showUpdateStatus(text.replace(/\n/g, " · "), "new");
-                openUpdateDialog({
-                  title: "Neue Version verfügbar",
-                  text,
-                  kind: "new",
-                  installVersion: remoteVersion,
-                });
-                if (btn) btn.textContent = btn.dataset.label || "↻";
-                return;
-              }
-
-              const text = `Auf diesem Gerät: V${installedVersion}\nAuf dem Server: V${remoteVersion}\n\nDas Update kann jetzt installiert werden.`;
-              showUpdateStatus(text.replace(/\n/g, " · "), "new");
+            const available = remoteVersion > installedVersion;
+            markUpdateButton(available ? remoteVersion : NaN);
+            if (nativeUpdateInProgress || window.__appUpdateDialogOpen) return;
+            if (available) {
               openUpdateDialog({
                 title: "Update verfügbar",
-                text,
+                text: `Mathe Kids V${remoteVersion} kann jetzt installiert werden. Auf deinem Gerät ist V${installedVersion}.`,
                 kind: "new",
                 installVersion: remoteVersion,
               });
-              if (btn) btn.textContent = btn.dataset.label || "↻";
-              return;
-            }
-
-            if (remoteVersion === installedVersion) {
-              hideCompactStatus();
-              if (!auto) openUpdateDialog({
-                title: "Alles aktuell",
-                text: `Mathe Kids V${installedVersion} ist bereits auf dem neuesten Stand.`,
-                kind: "ok",
-              });
-            } else if (!auto) {
-              const text = `Auf diesem Gerät: V${installedVersion}\nAuf dem Server: V${remoteVersion}\n\nDiese Installation ist neuer als die veröffentlichte Version.`;
-              showUpdateStatus(text.replace(/\n/g, " · "), "ok");
+            } else {
               openUpdateDialog({
-                title: "Installation ist neuer",
-                text,
-                kind: "ok",
+                title: remoteVersion === installedVersion ? "Alles aktuell" : "Installation ist neuer",
+                text: remoteVersion === installedVersion
+                  ? `Mathe Kids V${installedVersion} ist bereits auf dem neuesten Stand.`
+                  : `Auf diesem Gerät: V${installedVersion}\nAuf dem Server: V${remoteVersion}`,
               });
             }
-          } catch (err) {
-            if (auto) return;
-            const detail = err?.message || String(err || "Unbekannter Fehler");
-            const text = `Installiert: V${installedVersion}\n\nUpdate-Prüfung nicht möglich:\n${detail}`;
-            showUpdateStatus(text.replace(/\n/g, " · "), "error");
+          } catch (error) {
+            if (nativeUpdateInProgress || window.__appUpdateDialogOpen) return;
             openUpdateDialog({
               title: "Update-Prüfung fehlgeschlagen",
-              text,
+              text: error?.message || "Unbekannter Fehler",
               kind: "error",
             });
           } finally {
-            if (btn) {
-              btn.disabled = false;
-              btn.textContent = btn.dataset.label || "↻";
-            }
+            updateCheckPending = false;
+            updateButtonState();
           }
         }
 
         document.addEventListener("DOMContentLoaded", function () {
           // Ältere APKs (z. B. V102) öffneten nach dem Update-Klick nur die Web-Seite.
-          // Der Parameter bleibt dabei erhalten; hier wird der APK-Download fortgesetzt.
+          // Der Parameter löst eine Prüfung mit derselben Installationsbestätigung aus.
           const requestedVersion = versionNumber(new URLSearchParams(location.search).get("update"));
           if (isAndroidApp() && Number.isFinite(requestedVersion) && requestedVersion > getInstalledVersion()) {
             const cleanUrl = new URL(location.href);
             cleanUrl.searchParams.delete("update");
             cleanUrl.searchParams.delete("t");
             history.replaceState(null, "", cleanUrl.toString());
-            setTimeout(() => installRemote(requestedVersion), 300);
+            setTimeout(checkForUpdate, 300);
           }
           const btn = document.getElementById("appUpdateBtn");
           const okBtn = document.getElementById("appUpdateDialogOk");
@@ -14997,7 +14922,6 @@ html, body { margin: 0; padding: 0; background: #fff !important; color: #000 !im
           });
 
           if (btn) {
-            const installedVersion = getInstalledVersion();
             btn.textContent = btn.dataset.label || "↻";
             ["pointerdown", "mousedown", "touchstart"].forEach((type) => {
               btn.addEventListener(type, (e) => e.stopPropagation(), { passive: true });
@@ -15016,11 +14940,11 @@ html, body { margin: 0; padding: 0; background: #fff !important; color: #000 !im
               if (longPressed) { longPressed = false; e.preventDefault(); return; }
               checkForUpdate(e);
             });
-            if (navigator.onLine !== false) {
-              if (getUpdateMode() === "auto") setTimeout(() => checkForUpdate(null, { auto: true }), 2500);
-              else setTimeout(checkUpdateOnStart, 1500);
-            }
-            window.addEventListener("online", checkUpdateOnStart);
+            const checkInBackground = () => {
+              if (getUpdateMode() === "auto" && !nativeUpdateInProgress) checkUpdateOnStart();
+            };
+            if (navigator.onLine !== false) setTimeout(checkInBackground, 1500);
+            window.addEventListener("online", checkInBackground);
           }
 
           okBtn?.addEventListener("click", (e) => {
@@ -15092,7 +15016,7 @@ html, body { margin: 0; padding: 0; background: #fff !important; color: #000 !im
       <button class="appDownloadBtn" id="appDownloadBtn" type="button" title="Android-APK herunterladen" aria-label="Android-APK herunterladen" aria-haspopup="dialog" aria-controls="appUpdateDialog"><svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M10 3h8v13h5l-9 9-9-9h5z" /></svg></button>
       <span id="appShareWidget"></span>
     </div>
-    <footer id="appFooter" data-app-version="248" class="matheFooter">
+    <footer id="appFooter" data-app-version="249" class="matheFooter">
       <span class="footerCredits"><span id="footerDeveloperLabel">Entwickelt von:</span> <button id="developerInfoLink" type="button">Bachner Gerhard</button> <span class="footerIsabella">&amp; Isabella</span> · Ver.<span id="appVersion"></span></span>
       <div class="appUpdateWidget" id="appUpdateWidget">
         <button class="appUpdateBtn" id="appUpdateBtn" type="button" title="Kurz drücken: Update prüfen · Lang drücken: Update-Einstellungen" aria-label="Update prüfen. Lange drücken für Update-Einstellungen.">↻</button>
@@ -15165,7 +15089,7 @@ html, body { margin: 0; padding: 0; background: #fff !important; color: #000 !im
 
           <a
             class="developer-project-card"
-            href="https://parip69.github.io/RechenGuruLGI_AndroidAPK/?update-check=248"
+            href="https://parip69.github.io/RechenGuruLGI_AndroidAPK/?update-check=249"
             target="_blank"
             rel="noopener noreferrer"
             aria-label="Mathe Kids öffnen"
